@@ -38,7 +38,67 @@ Double-click **`login.bat`**. Your browser opens. Choose the Google account of y
 3. Double-click **`upload.bat`** (or drop a video or folder on it). Uploaded videos and their files move to `upload\done`.
 4. To see what would happen without uploading anything, run `start.bat upload --dry-run` from a terminal in this folder.
 
+### Cuts from LongCut
+
+Set `LONGCUT_FOLDER` in `.env` to LongCut's `output\jobs` folder (for example `C:\Users\anton\supoclip\longcut\output\jobs`). Then `upload.bat` also sends every finished cut, with what LongCut made for it:
+
+- `cut_01.txt` → title (the part after `TITLE`) and description (the part after `DESCRIPTION`, with chapters, credits and links). Its hashtags also become the video's tags.
+- `cut_01.jpg` → thumbnail.
+
+LongCut's files stay where they are. The program remembers what it already sent (in `data/state.json`), so each cut goes only once. To skip the cuts that exist today and send only new ones, run `start.bat skip-existing` once.
+
+### Short clips from SupoClip
+
+SupoClip keeps its clips inside Docker, so the program gets them from SupoClip's own API. SupoClip must be running.
+
+1. In SupoClip, open **Settings → API keys**, create a key and copy it.
+2. In `.env`, set `SUPOCLIP_URL=http://127.0.0.1:8000` and paste the key after `SUPOCLIP_API_KEY=`.
+
+Then `upload.bat` also sends every clip of every finished SupoClip task, with:
+
+- the clip's **hook title** as the title,
+- the **description** SupoClip writes for social posts (summary, source, your social accounts, hashtags). If SupoClip has not written it yet, the program asks it to; a clip without a description waits for the next run,
+- SupoClip's **thumbnail** (its best frame).
+
+Clips of **1 min 30 s or longer are for TikTok** and are not sent to YouTube (`check.bat` shows how many). Change the limit with `SHORTS_MAX_SECONDS` (in seconds; `0` sends everything). LongCut cuts are not affected.
+
+The clips are downloaded to `data\supoclip` only while they upload, then deleted. `start.bat skip-existing` also marks the SupoClip clips that exist today as done.
+
+### Videos already on the channel
+
+Before uploading, the program reads the list of videos on your channel and skips any LongCut cut or SupoClip clip that is already there: same title (capitals, accents and punctuation don't matter), a very close title, or a fairly close title with the same length. SupoClip clips found this way are not even downloaded. `check.bat` shows how many were found. `SKIP_ALREADY_POSTED=false` turns this off.
+
+### Titles in capitals
+
+With `CAPS_WORDS=2` (the default), the two strongest words of each title go in capitals, for example "Cortella: O PERIGO de confundir informação com CONHECIMENTO". Names and the part before `:` are left alone, and so is a title that already has a word in capitals. `CAPS_WORDS=0` turns it off. Only the title changes, never the description.
+
 Settings are in `.env` (created the first time from `config.example.env`). With `PUBLISH_TIMES=12:00,18:00`, each video without its own `publish:` line gets the next free time, and YouTube makes it public at that moment by itself. `UPLOAD_FOLDER` can point to the folder where your cutting tool saves its videos.
+
+## TikTok
+
+`tiktok-upload.bat` posts on TikTok the SupoClip clips of **1 min 30 s or longer** (the ones that don't go to YouTube, see `SHORTS_MAX_SECONDS`), with the caption: the clip's title with some words in CAPITALS, then SupoClip's description. It uses TikTok's official Content Posting API.
+
+### Setup (only once)
+
+1. Go to <https://developers.tiktok.com>, sign in with your TikTok account and open **Manage apps → Connect an app** (owner: individual).
+2. Fill in the app: icon (1024×1024), name, category and description. Platform: **Desktop**.
+3. Create a **Sandbox** for the app (no review needed to try it).
+4. In the sandbox, **Add products**: **Login Kit** and **Content Posting API**. In Content Posting API, turn on **Direct Post**.
+5. In Login Kit, on the **Desktop** tab, add the redirect URI `http://127.0.0.1:*/callback/`.
+6. Under **Scopes**, make sure `user.info.basic`, `video.publish` and `video.upload` are on.
+7. Under **Target users**, add your TikTok account (only target users can sign in to a sandbox app).
+8. Copy the sandbox **Client key** and **Client secret** into `.env` (`TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`).
+9. Double-click **`tiktok-login.bat`**, sign in to TikTok and allow access. The sign-in is saved in `data/tiktok_token.json` and lasts a year.
+
+### Posting
+
+Double-click **`tiktok-upload.bat`** (SupoClip must be running). `start.bat tiktok-upload --dry-run` shows what would be posted. `start.bat tiktok-check` tests the connection.
+
+### TikTok limits
+
+- **Only you can see it until TikTok audits the app.** With `TIKTOK_MODE=direct`, TikTok posts from unaudited apps as "only me". Open the video in the TikTok app and change **Who can watch** to Everyone. To post publicly by itself, submit the app for TikTok's audit (it can take weeks).
+- If TikTok answers `unaudited_client_can_only_post_to_private_accounts`, use `TIKTOK_MODE=draft`: the video goes to your TikTok **inbox**, you open the notification and post it, pasting the caption saved in `data\tiktok-captions`. At most 5 drafts can wait in the inbox per 24 hours.
+- At most 6 posts per minute; the program waits between posts.
 
 ## Limits you need to know
 

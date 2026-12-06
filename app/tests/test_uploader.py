@@ -113,7 +113,16 @@ class FakeGoogle:
         if "/thumbnails/set" in url:
             return httpx.Response(self.thumb_status, json={"error": {"message": "no", "errors": [{"reason": "forbidden"}]}})
         if "/youtube/v3/channels" in url:
-            return httpx.Response(200, json={"items": [{"id": "UCx", "snippet": {"title": "Filosofia"}}]})
+            return httpx.Response(200, json={"items": [{"id": "UCx", "snippet": {"title": "Filosofia"},
+                                                        "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}]})
+        if "/youtube/v3/playlistItems" in url:
+            posted = getattr(self, "posted", [])
+            return httpx.Response(200, json={"items": [
+                {"snippet": {"title": t, "resourceId": {"videoId": f"OLD{i}"}}} for i, (t, _) in enumerate(posted)]})
+        if "/youtube/v3/videos" in url and "upload" not in url:
+            posted = getattr(self, "posted", [])
+            return httpx.Response(200, json={"items": [
+                {"id": f"OLD{i}", "contentDetails": {"duration": d}} for i, (_, d) in enumerate(posted)]})
         return httpx.Response(404)
 
 
@@ -164,4 +173,364 @@ def test_cli_dry_run_and_check(tmp_path: Path, monkeypatch, capsys):
     (tmp_path / "up" / "x.mp4").write_bytes(b"v")
     assert main(["upload", "--dry-run", "--env", str(env)]) == 0
     out = capsys.readouterr().out
-    assert "x.mp4: 'x' (public on" in out and "Dry run" in out
+    assert "x.mp4" in out and "title: x" in out and "public on" in out and "Dry run" in out
+
+
+LONGCUT_TXT = """TITLE
+Mario Sergio Cortella: O perigo de confundir informação com conhecimento
+
+DESCRIPTION
+O professor discute a tecnologia.
+
+00:00 1. O peso da informação
+
+📲 Minhas redes:
+TikTok: @azphilosophyofc
+
+#flowpodcast #cortella #tecnologia
+"""
+
+
+def make_longcut(root: Path, job: str = "job1", status: str = "done", finished: float = 10) -> Path:
+    folder = root / job / "out" / "mario"
+    folder.mkdir(parents=True)
+    (root / job / "job.json").write_text(json.dumps({"status": status, "finished": finished}))
+    (folder / "plan.json").write_text(json.dumps({"cuts": [
+        {"files": {"video": "cut_01.mp4", "thumbnail": "cut_01.jpg"}},
+        {"files": {"video": "cut_02.mp4"}}]}))
+    for n in ("01", "02"):
+        (folder / f"cut_{n}.mp4").write_bytes(b"video")
+        (folder / f"cut_{n}.txt").write_text(LONGCUT_TXT, encoding="utf-8")
+    (folder / "cut_01.jpg").write_bytes(b"img")
+    return folder
+
+
+def test_longcut_txt_layout_and_hashtag_tags(tmp_path: Path):
+    folder = make_longcut(tmp_path)
+    item = ytupload.read_item(folder / "cut_01.mp4", ["filosofia"])
+    assert item.title == "Mario Sergio Cortella: O perigo de confundir informação com conhecimento"
+    assert item.description.startswith("O professor discute") and item.description.endswith("#tecnologia")
+    assert "TikTok: @azphilosophyofc" in item.description  # 'TikTok:' is not mistaken for a setting
+    assert item.tags == ["filosofia", "flowpodcast", "cortella", "tecnologia"]
+    assert item.thumbnail.name == "cut_01.jpg"
+
+
+def test_emphasize_title():
+    e = ytupload.emphasize
+    assert e("Mario Sergio Cortella: O perigo de confundir informação com conhecimento") == \
+        "Mario Sergio Cortella: O PERIGO de confundir informação com CONHECIMENTO"
+    assert e("A dor de perder um carro especial") == "A DOR de PERDER um carro especial"
+    assert e("Já tem PALAVRA em maiúscula") == "Já tem PALAVRA em maiúscula"
+    assert e("Qualquer coisa", 0) == "Qualquer coisa"
+    assert e("Clóvis de Barros: Por que a vida não tem sentido?", 1) == "Clóvis de Barros: Por que a vida não tem SENTIDO?"
+
+
+def test_longcut_cuts_only_finished_jobs_in_order(tmp_path: Path):
+    make_longcut(tmp_path, "new", finished=20)
+    make_longcut(tmp_path, "old", finished=10)
+    make_longcut(tmp_path, "running", status="running", finished=0)
+    cuts = ytupload.longcut_cuts(tmp_path)
+    assert [ytupload.longcut_key(c, tmp_path) for c in cuts] == [
+        "old/out/mario/cut_01.mp4", "old/out/mario/cut_02.mp4", "new/out/mario/cut_01.mp4", "new/out/mario/cut_02.mp4"]
+
+
+def test_cli_longcut_dry_run_and_skip_existing(tmp_path: Path, capsys):
+    jobs = tmp_path / "jobs"
+    make_longcut(jobs)
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\nLONGCUT_FOLDER={jobs}\n")
+    assert main(["upload", "--dry-run", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "job1/out/mario/cut_01.mp4" in out and "O PERIGO de confundir" in out and "thumbnail: cut_01.jpg" in out
+    assert main(["skip-existing", "--env", str(env)]) == 0
+    assert main(["upload", "--dry-run", "--env", str(env)]) == 0
+    assert "No new videos" in capsys.readouterr().out
+
+
+def test_cli_longcut_upload_remembers_and_keeps_files(tmp_path: Path, monkeypatch, capsys):
+    jobs = tmp_path / "jobs"
+    folder = make_longcut(jobs)
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\nLONGCUT_FOLDER={jobs}\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    fake = FakeGoogle()
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(fake)))
+    assert main(["upload", "--env", str(env)]) == 0
+    assert (folder / "cut_01.mp4").exists()  # LongCut files stay where they are
+    state = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert set(state["longcut_uploaded"]) == {"job1/out/mario/cut_01.mp4", "job1/out/mario/cut_02.mp4"}
+    titles = [json.loads(r.content)["snippet"]["title"] for r in fake.requests if "/upload/youtube/v3/videos" in str(r.url)]
+    assert titles[0] == "Mario Sergio Cortella: O PERIGO de confundir informação com CONHECIMENTO"
+    assert main(["upload", "--env", str(env)]) == 0
+    assert "No new videos" in capsys.readouterr().out
+
+
+class FakeSupoClip:
+    """SupoClip API with one finished task (2 clips), one running task."""
+
+    def __init__(self, missing_description: bool = False):
+        self.missing_description = missing_description
+        self.calls = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.calls.append(path)
+        assert request.headers.get("x-api-key") == "KEY"
+        if path == "/tasks/":
+            return httpx.Response(200, json={"tasks": [
+                {"id": "t2", "status": "processing", "created_at": "2026-12-06"},
+                {"id": "t1", "status": "completed", "created_at": "2026-12-05", "source_title": "Podcast"}],
+                "next_offset": None})
+        if path == "/tasks/t1/clips":
+            return httpx.Response(200, json={"clips": [
+                {"id": "c2", "clip_order": 2, "hook_title": "", "duration": 45.0, "video_url": "/tasks/t1/clips/c2/file"},
+                {"id": "c3", "clip_order": 3, "hook_title": "Clipe longo para o TikTok", "duration": 95.5,
+                 "video_url": "/tasks/t1/clips/c3/file"},
+                {"id": "c1", "clip_order": 1, "hook_title": "A dor de perder um carro especial",
+                 "video_url": "/tasks/t1/clips/c1/file"}]})
+        if path == "/tasks/t1/clip-descriptions":
+            clips = {"c1": {"summary": "Resumo um.", "hashtags": ["carros", "perda"],
+                            "description": "Resumo um.\n\nTikTok: @azphilosophyofc\n\n#carros #perda"}}
+            clips["c3"] = {"summary": "Longo.", "hashtags": ["tiktok"], "description": "Longo.\n\n#tiktok"}
+            if not self.missing_description:
+                clips["c2"] = {"summary": "Segundo clipe fala de medo. Mais coisa.", "hashtags": ["medo"],
+                               "description": "Segundo clipe fala de medo. Mais coisa.\n\n#medo"}
+            return httpx.Response(200, json={"clips": clips})
+        if path.endswith("/file"):
+            return httpx.Response(200, content=b"mp4-" + path.encode())
+        if path.endswith("/thumbnail"):
+            return httpx.Response(200, content=b"jpg")
+        return httpx.Response(404)
+
+
+def test_supoclip_fetch_new(tmp_path: Path):
+    from ytuploader import supoclip
+    fake = FakeSupoClip(missing_description=True)
+    sc = supoclip.SupoClip("http://127.0.0.1:8000", "KEY", client=httpx.Client(transport=httpx.MockTransport(fake)))
+    logs = []
+    found = supoclip.fetch_new(sc, tmp_path, {}, log=logs.append, max_seconds=90)
+    assert [key for _, key in found] == ["supoclip/t1/c1"]  # c2 has no description yet: waits; c3 is TikTok
+    video = found[0][0]
+    assert video.read_bytes() == b"mp4-/tasks/t1/clips/c1/file"
+    item = ytupload.read_item(video, [])
+    assert item.title == "A dor de perder um carro especial"
+    assert "TikTok: @azphilosophyofc" in item.description and item.tags == ["carros", "perda"]
+    assert item.thumbnail and item.thumbnail.read_bytes() == b"jpg"
+    assert any("waits for the next run" in line for line in logs)
+    assert supoclip.fetch_new(sc, tmp_path, {"supoclip/t1/c1": "x"}, log=logs.append, max_seconds=90) == []
+
+
+def test_supoclip_title_fallback():
+    from ytuploader import supoclip
+    assert supoclip.clip_title({}, "Segundo clipe fala de medo. Mais coisa.") == "Segundo clipe fala de medo."
+    assert supoclip.clip_title({}, "", "Podcast") == "Podcast"
+
+
+def test_cli_supoclip_upload_end_to_end(tmp_path: Path, monkeypatch, capsys):
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\n"
+                   f"SUPOCLIP_URL=http://127.0.0.1:8000\nSUPOCLIP_API_KEY=KEY\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    google, supo = FakeGoogle(), FakeSupoClip()
+
+    def route(request):
+        return supo(request) if request.url.host == "127.0.0.1" else google(request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
+    assert main(["upload", "--env", str(env)]) == 0
+    metas = [json.loads(r.content) for r in google.requests if "/upload/youtube/v3/videos" in str(r.url)]
+    assert [m["snippet"]["title"] for m in metas] == ["A DOR de PERDER um carro especial", "SEGUNDO clipe fala de MEDO."]
+    assert metas[0]["snippet"]["description"].startswith("Resumo um.")
+    state = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert set(state["supoclip_uploaded"]) == {"supoclip/t1/c1", "supoclip/t1/c2"}
+    assert not list((tmp_path / "data" / "supoclip" / "t1").iterdir())  # cache cleaned
+    assert main(["upload", "--env", str(env)]) == 0
+    assert "No new videos" in capsys.readouterr().out
+    assert main(["skip-existing", "--env", str(env)]) == 0
+
+
+def test_channel_index_matching():
+    assert ytupload.iso_seconds("PT1M5S") == 65 and ytupload.iso_seconds("PT11M54.5S") == 714.5
+    index = ytupload.ChannelIndex([
+        {"id": "A", "title": "A DOR de perder um carro especial!", "seconds": 40},
+        {"id": "B", "title": "Mario Sergio Cortella: O perigo de confundir informação com conhecimento #shorts", "seconds": 714},
+        {"id": "C", "title": "Um título bem diferente sobre Sêneca", "seconds": 59},
+    ])
+    assert index.find("A dor de PERDER um carro especial") == "A"
+    assert index.find("Mario Sergio Cortella: O PERIGO de confundir informação com CONHECIMENTO") == "B"
+    assert index.find("Cortella fala do perigo da informação", 714.4) == "B"  # renamed, but same length
+    assert index.find("Cortella fala do perigo da informação", 300) is None  # renamed and other length
+    assert index.find("Um título diferente sobre Sêneca e a morte", 59) == "C"  # similar + same length
+    assert index.find("Nada a ver com nada") is None
+
+
+def test_cli_skips_videos_already_on_channel(tmp_path: Path, monkeypatch, capsys):
+    jobs = tmp_path / "jobs"
+    make_longcut(jobs)
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\nLONGCUT_FOLDER={jobs}\n"
+                   f"SUPOCLIP_URL=http://127.0.0.1:8000\nSUPOCLIP_API_KEY=KEY\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    google, supo = FakeGoogle(), FakeSupoClip()
+    google.posted = [("Mario Sergio Cortella: O perigo de confundir informação com conhecimento", "PT11M54S"),
+                     ("A DOR de perder um carro especial", "PT40S")]
+
+    def route(request):
+        return supo(request) if request.url.host == "127.0.0.1" else google(request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
+    assert main(["check", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "0 to upload; 2 already on the channel" in out  # both LongCut cuts share the same title here
+    assert "1 to upload; 1 already on the channel" in out
+    assert main(["upload", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "already on the channel" in out
+    assert not any(p.endswith("/tasks/t1/clips/c1/file") for p in supo.calls)  # posted clip never downloaded
+    metas = [json.loads(r.content) for r in google.requests if "/upload/youtube/v3/videos" in str(r.url)]
+    assert [m["snippet"]["title"] for m in metas] == ["SEGUNDO clipe fala de MEDO."]
+    state = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert state["supoclip_uploaded"]["supoclip/t1/c1"] == "on-channel:OLD1"
+    assert state["longcut_uploaded"]["job1/out/mario/cut_01.mp4"] == "on-channel:OLD0"
+
+
+def test_supoclip_long_clips_are_for_tiktok(tmp_path: Path, monkeypatch, capsys):
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\n"
+                   f"SUPOCLIP_URL=http://127.0.0.1:8000\nSUPOCLIP_API_KEY=KEY\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    google, supo = FakeGoogle(), FakeSupoClip()
+
+    def route(request):
+        return supo(request) if request.url.host == "127.0.0.1" else google(request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
+    assert main(["check", "--env", str(env)]) == 0
+    assert "2 to upload; 0 already on the channel; 0 uploaded or skipped before; 1 for TikTok (1:30 or longer); 3 in all" \
+        in capsys.readouterr().out
+    assert main(["upload", "--env", str(env)]) == 0
+    assert "(TikTok). Not sent to YouTube" in capsys.readouterr().out
+    assert not any("c3" in p for p in supo.calls)
+
+
+# -- TikTok -------------------------------------------------------------------------------
+from ytuploader import tiktok
+
+
+def test_tiktok_pkce_chunks_privacy_caption():
+    assert tiktok.code_challenge("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert tiktok.chunk_plan(3_000_000) == (3_000_000, 1)
+    assert tiktok.chunk_plan(50_000_123, 10_000_000) == (10_000_000, 5)
+    assert tiktok.chunk_ranges(50_000_123, 10_000_000, 5)[-1] == (40_000_000, 50_000_122)
+    assert tiktok.pick_privacy("PUBLIC_TO_EVERYONE", ["SELF_ONLY"]) == "SELF_ONLY"
+    assert tiktok.pick_privacy("PUBLIC_TO_EVERYONE", ["FOLLOWER_OF_CREATOR", "PUBLIC_TO_EVERYONE"]) == "PUBLIC_TO_EVERYONE"
+    text = tiktok.caption("Clipe longo para o TikTok", "Resumo.\n\n#filosofia")
+    assert text.startswith("CLIPE LONGO para o TikTok") or text.splitlines()[0] != "Clipe longo para o TikTok"
+    assert text.endswith("#filosofia")
+    assert len(tiktok.caption("T", "x" * 5000)) <= 2200
+
+
+class FakeTikTok:
+    def __init__(self, privacy=("SELF_ONLY",), fail_code=""):
+        self.privacy = list(privacy)
+        self.fail_code = fail_code
+        self.inits = []
+        self.received = b""
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/v2/oauth/token/"):
+            return httpx.Response(200, json={"access_token": "AT2", "refresh_token": "RT2", "expires_in": 86400,
+                                             "refresh_expires_in": 31536000, "open_id": "o"})
+        if "/creator_info/query/" in url:
+            return httpx.Response(200, json={"data": {"creator_username": "azphilosophyofc", "creator_nickname": "AZ",
+                                                      "privacy_level_options": self.privacy,
+                                                      "max_video_post_duration_sec": 600},
+                                             "error": {"code": "ok"}})
+        if url.endswith("/video/init/"):
+            if self.fail_code:
+                return httpx.Response(403, json={"error": {"code": self.fail_code, "message": "no"}})
+            self.inits.append((url, json.loads(request.content)))
+            return httpx.Response(200, json={"data": {"publish_id": f"P{len(self.inits)}",
+                                                      "upload_url": "https://open-upload.tiktokapis.com/upload/?u=1"},
+                                             "error": {"code": "ok"}})
+        if url.startswith("https://open-upload.tiktokapis.com/"):
+            self.received += request.content
+            return httpx.Response(201)
+        if "/status/fetch/" in url:
+            inbox = "inbox" in self.inits[-1][0]
+            return httpx.Response(200, json={"data": {"status": "SEND_TO_USER_INBOX" if inbox else "PUBLISH_COMPLETE"},
+                                             "error": {"code": "ok"}})
+        return httpx.Response(404)
+
+
+def tiktok_env(tmp_path: Path, mode: str = "direct") -> Path:
+    token = tmp_path / "data" / "tiktok_token.json"
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(json.dumps({"access_token": "AT", "refresh_token": "RT", "expires_at": 0,
+                                 "refresh_expires_at": time.time() + 999999}))
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\n"
+                   f"SUPOCLIP_URL=http://127.0.0.1:8000\nSUPOCLIP_API_KEY=KEY\n"
+                   f"TIKTOK_CLIENT_KEY=CK\nTIKTOK_CLIENT_SECRET=CS\nTIKTOK_MODE={mode}\n")
+    return env
+
+
+REAL_CLIENT = httpx.Client
+
+
+def route_to(monkeypatch, supo, tk):
+    real_client = REAL_CLIENT
+
+    def route(request):
+        return supo(request) if request.url.host == "127.0.0.1" else tk(request)
+
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+
+
+def test_tiktok_direct_posts_only_long_clips(tmp_path: Path, monkeypatch, capsys):
+    env = tiktok_env(tmp_path)
+    supo, tk = FakeSupoClip(), FakeTikTok()
+    route_to(monkeypatch, supo, tk)
+    assert main(["tiktok-check", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "@azphilosophyofc" in out and "Privacy used: SELF_ONLY" in out and "1 to post" in out
+    assert main(["tiktok-upload", "--env", str(env)]) == 0
+    assert len(tk.inits) == 1
+    url, body = tk.inits[0]
+    assert url.endswith("/post/publish/video/init/")
+    assert body["post_info"]["privacy_level"] == "SELF_ONLY"
+    assert body["post_info"]["title"] == "CLIPE LONGO para o TikTok\n\nLongo.\n\n#tiktok"
+    assert tk.received == b"mp4-/tasks/t1/clips/c3/file"
+    state = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert list(state["tiktok_uploaded"]) == ["supoclip/t1/c3"]
+    assert json.loads((tmp_path / "data" / "tiktok_token.json").read_text())["refresh_token"] == "RT2"
+    assert main(["tiktok-upload", "--env", str(env)]) == 0
+    assert "No new TikTok clips" in capsys.readouterr().out
+
+
+def test_tiktok_draft_mode_and_stop_on_limit(tmp_path: Path, monkeypatch, capsys):
+    env = tiktok_env(tmp_path, mode="draft")
+    supo, tk = FakeSupoClip(), FakeTikTok()
+    route_to(monkeypatch, supo, tk)
+    assert main(["tiktok-upload", "--env", str(env)]) == 0
+    assert tk.inits[0][0].endswith("/inbox/video/init/") and "post_info" not in tk.inits[0][1]
+    assert list((tmp_path / "data" / "tiktok-captions").iterdir())
+    env2 = tiktok_env(tmp_path / "b")
+    supo2, tk2 = FakeSupoClip(), FakeTikTok(fail_code="unaudited_client_can_only_post_to_private_accounts")
+    route_to(monkeypatch, supo2, tk2)
+    main(["tiktok-upload", "--env", str(env2)])
+    assert "MODE=draft" in capsys.readouterr().out

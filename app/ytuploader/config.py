@@ -30,6 +30,13 @@ def _bool(value: str | None, default: bool) -> bool:
     return value.strip().lower() in {"1", "true", "yes", "sim", "on"}
 
 
+def _int(value: str, default: int) -> int:
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return default
+
+
 def _list(value: str) -> list[str]:
     return [x.strip() for x in value.split(",") if x.strip()]
 
@@ -44,6 +51,16 @@ class Config:
     category: str = "27"
     tags: list[str] = field(default_factory=list)
     made_for_kids: bool = False
+    longcut_folder: Path | None = None
+    caps_words: int = 2
+    skip_posted: bool = True
+    shorts_max_seconds: int = 90
+    tiktok_client_key: str = ""
+    tiktok_client_secret: str = ""
+    tiktok_mode: str = "direct"
+    tiktok_privacy: str = "PUBLIC_TO_EVERYONE"
+    supoclip_url: str = ""
+    supoclip_api_key: str = ""
     data_dir: Path = field(default_factory=lambda: Path("data"))
 
     @classmethod
@@ -63,5 +80,15 @@ class Config:
             category=get("CATEGORY", "27").strip(),
             tags=_list(get("TAGS")),
             made_for_kids=_bool(get("MADE_FOR_KIDS"), False),
+            longcut_folder=Path(get("LONGCUT_FOLDER")) if get("LONGCUT_FOLDER").strip() else None,
+            caps_words=_int(get("CAPS_WORDS"), 2),
+            skip_posted=_bool(get("SKIP_ALREADY_POSTED"), True),
+            shorts_max_seconds=_int(get("SHORTS_MAX_SECONDS"), 90),
+            tiktok_client_key=get("TIKTOK_CLIENT_KEY").strip(),
+            tiktok_client_secret=get("TIKTOK_CLIENT_SECRET").strip(),
+            tiktok_mode=get("TIKTOK_MODE", "direct").strip().lower(),
+            tiktok_privacy=get("TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE").strip().upper(),
+            supoclip_url=get("SUPOCLIP_URL").strip(),
+            supoclip_api_key=get("SUPOCLIP_API_KEY").strip(),
             data_dir=Path(get("DATA_DIR") or str(root / "data")),
         )

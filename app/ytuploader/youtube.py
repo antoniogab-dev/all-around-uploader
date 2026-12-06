@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import mimetypes
+import re
 import secrets
 import threading
 import time
@@ -38,6 +39,7 @@ CHUNK = 8 * 1024 * 1024  # must be a multiple of 256 KB
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}
 IMAGE_EXTENSIONS = [".jpg", ".jpeg", ".png"]
 PRIVACY = {"private", "unlisted", "public"}
+THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024
 
 
 class YouTubeError(RuntimeError):
@@ -218,6 +220,42 @@ class YouTube:
             raise YouTubeError("This Google account has no YouTube channel.")
         return items[0]
 
+    def _api(self, path: str, **params) -> dict:
+        response = self.http.get(f"{API}/{path}", params=params, headers=self._headers())
+        if response.status_code != 200:
+            raise self._error(response)
+        return response.json()
+
+    def channel_videos(self) -> list[dict]:
+        """Every video on the channel (any privacy): [{"id", "title", "seconds"}]. About 1 quota unit per 50."""
+        channel = (self._api("channels", part="contentDetails", mine="true").get("items") or [{}])[0]
+        uploads = ((channel.get("contentDetails") or {}).get("relatedPlaylists") or {}).get("uploads")
+        if not uploads:
+            return []
+        ids: list[str] = []
+        titles: dict[str, str] = {}
+        token = ""
+        while True:
+            params = {"part": "snippet", "playlistId": uploads, "maxResults": 50}
+            if token:
+                params["pageToken"] = token
+            page = self._api("playlistItems", **params)
+            for entry in page.get("items") or []:
+                snippet = entry.get("snippet") or {}
+                video_id = (snippet.get("resourceId") or {}).get("videoId")
+                if video_id:
+                    ids.append(video_id)
+                    titles[video_id] = snippet.get("title", "")
+            token = page.get("nextPageToken") or ""
+            if not token:
+                break
+        seconds: dict[str, float] = {}
+        for start in range(0, len(ids), 50):
+            page = self._api("videos", part="contentDetails", id=",".join(ids[start:start + 50]))
+            for entry in page.get("items") or []:
+                seconds[entry["id"]] = iso_seconds((entry.get("contentDetails") or {}).get("duration", ""))
+        return [{"id": i, "title": titles[i], "seconds": seconds.get(i)} for i in ids]
+
     def upload(self, video: Path, body: dict, log: Log = print) -> str:
         """Resumable upload. Returns the new video id."""
         size = video.stat().st_size
@@ -297,7 +335,8 @@ class Item:
     thumbnail: Path | None = None
     privacy: str = ""
     publish_at: datetime | None = None
-    playlist: str = ""
+    key: str = ""  # how the state file remembers this video (only for videos that are not moved)
+    move_when_done: bool = True
 
     def body(self, privacy: str, category: str, made_for_kids: bool) -> dict:
         status: dict = {"privacyStatus": privacy, "selfDeclaredMadeForKids": made_for_kids}
@@ -326,10 +365,70 @@ def parse_when(text: str) -> datetime:
     return value if value.tzinfo else value.astimezone()
 
 
+def hashtags(text: str) -> list[str]:
+    return [tag for tag in re.findall(r"(?<![\w&])#(\w+)", text)]
+
+
+def _merge(first: list[str], second: list[str]) -> list[str]:
+    seen, merged = set(), []
+    for tag in first + second:
+        if tag.lower() not in seen:
+            seen.add(tag.lower())
+            merged.append(tag)
+    return merged
+
+
+def _read_txt(item: Item, text: str) -> bool:
+    """Fills title/description from a .txt. Returns True when it had its own 'tags:' line.
+
+    Two layouts are understood:
+    - LongCut/CutForge: a line 'TITLE', the title, then a line 'DESCRIPTION' and the description.
+    - Simple: first line = title, the rest = description.
+    Both may end with 'tags: a, b'  'publish: 2026-12-24 18:00'  'privacy: public' lines.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    if lines and lines[0].strip().upper() == "TITLE":
+        lines.pop(0)
+        title_lines = []
+        while lines and lines[0].strip().upper() != "DESCRIPTION":
+            title_lines.append(lines.pop(0).strip())
+        if lines:
+            lines.pop(0)  # the DESCRIPTION line
+        title = " ".join(t for t in title_lines if t)
+        if title:
+            item.title = clean_title(title)
+    elif lines:
+        item.title = clean_title(lines.pop(0))
+    explicit_tags = False
+    while lines:
+        last = lines[-1].strip()
+        key, _, value = last.partition(":")
+        key = key.strip().lower()
+        if not last:
+            lines.pop()
+        elif key == "tags" and value:
+            item.tags = [t.strip() for t in value.split(",") if t.strip()]
+            explicit_tags = True
+            lines.pop()
+        elif key in {"publish", "publish_at"} and value:
+            item.publish_at = parse_when(value)
+            lines.pop()
+        elif key == "privacy" and value:
+            item.privacy = value.strip().lower()
+            lines.pop()
+        else:
+            break
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    item.description = clean_description("\n".join(lines).strip())
+    return explicit_tags
+
+
 def read_item(video: Path, default_tags: list[str]) -> Item:
     """Reads optional files next to the video, with the same name:
-    - name.txt : first line = title, the rest = description. Optional lines at the end:
-                 'tags: a, b, c'  'publish: 2026-12-24 18:00'  'privacy: public'
+    - name.txt : title and description (see _read_txt). Hashtags in it become tags.
     - name.json: {"title", "description", "tags", "publish_at", "privacy"}
     - name.jpg / .png: thumbnail
     """
@@ -348,32 +447,12 @@ def read_item(video: Path, default_tags: list[str]) -> Item:
             item.publish_at = parse_when(data["publish_at"])
         item.privacy = (data.get("privacy") or "").lower()
     elif meta_txt.exists():
-        lines = meta_txt.read_text(encoding="utf-8-sig").splitlines()
-        while lines and not lines[0].strip():
-            lines.pop(0)
-        if lines:
-            item.title = clean_title(lines.pop(0))
-        while lines:
-            last = lines[-1].strip()
-            key, _, value = last.partition(":")
-            key = key.strip().lower()
-            if not last:
-                lines.pop()
-            elif key == "tags" and value:
-                item.tags = [t.strip() for t in value.split(",") if t.strip()]
-                lines.pop()
-            elif key in {"publish", "publish_at"} and value:
-                item.publish_at = parse_when(value)
-                lines.pop()
-            elif key == "privacy" and value:
-                item.privacy = value.strip().lower()
-                lines.pop()
-            else:
-                break
-        item.description = clean_description("\n".join(lines).strip())
+        explicit_tags = _read_txt(item, meta_txt.read_text(encoding="utf-8-sig"))
+        if not explicit_tags:
+            item.tags = _merge(item.tags, hashtags(item.description))
     for ext in IMAGE_EXTENSIONS:
         for candidate in (video.with_suffix(ext), video.with_suffix(ext.upper())):
-            if candidate.exists():
+            if candidate.exists() and candidate.stat().st_size <= THUMBNAIL_MAX_BYTES:
                 item.thumbnail = candidate
                 break
         if item.thumbnail:
@@ -426,6 +505,7 @@ class UploadSettings:
     category: str = "27"  # Education
     made_for_kids: bool = False
     default_tags: list[str] = field(default_factory=list)
+    caps_words: int = 2
 
 
 def plan(videos: list[Path], settings: UploadSettings, last_slot: datetime | None,
@@ -433,6 +513,8 @@ def plan(videos: list[Path], settings: UploadSettings, last_slot: datetime | Non
     """Reads every video's details and gives a publish time to those without one."""
     now = now or datetime.now().astimezone()
     items = [read_item(v, settings.default_tags) for v in videos]
+    for item in items:
+        item.title = clean_title(emphasize(item.title, settings.caps_words))
     waiting = [i for i in items if not i.publish_at]
     if settings.publish_times and waiting:
         start = max(now, last_slot) if last_slot else now
@@ -455,7 +537,8 @@ def move_done(item: Item, done_dir: Path) -> None:
 
 
 def run_uploads(yt: "YouTube", items: list[Item], settings: UploadSettings, done_dir: Path | None,
-                remember_slot: Callable[[datetime], None], log: Log = print) -> int:
+                remember_slot: Callable[[datetime], None], log: Log = print,
+                on_uploaded: Callable[[Item, str], None] | None = None) -> int:
     """Uploads each item. Returns how many worked. Stops at the daily limit."""
     ok = 0
     for number, item in enumerate(items, 1):
@@ -467,7 +550,7 @@ def run_uploads(yt: "YouTube", items: list[Item], settings: UploadSettings, done
         except YouTubeError as error:
             log(f"   FAILED: {error}")
             if "quota" in str(error).lower() or "uploadLimitExceeded" in str(error):
-                log("   Stopping here. The rest stays in the folder for next time.")
+                log("   Stopping here. The rest will go next time.")
                 break
             continue
         log(f"   Done: https://youtu.be/{video_id}  (Studio: https://studio.youtube.com/video/{video_id}/edit)")
@@ -479,7 +562,153 @@ def run_uploads(yt: "YouTube", items: list[Item], settings: UploadSettings, done
                 log(f"   Thumbnail not set: {error}")
         if item.publish_at:
             remember_slot(item.publish_at)
-        if done_dir:
+        if on_uploaded:
+            on_uploaded(item, video_id)
+        if done_dir and item.move_when_done:
             move_done(item, done_dir)
         ok += 1
     return ok
+
+
+# -- LongCut output --------------------------------------------------------------------
+def longcut_cuts(jobs_dir: Path) -> list[Path]:
+    """Every finished cut in LongCut's output (jobs/<id>/out/<video>/cut_NN.mp4), oldest job first."""
+    found: list[tuple[float, str, Path]] = []
+    if not jobs_dir.exists():
+        return []
+    for job_file in jobs_dir.glob("*/job.json"):
+        try:
+            job = json.loads(job_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if job.get("status") != "done":
+            continue
+        finished = float(job.get("finished") or 0)
+        for plan_file in sorted((job_file.parent / "out").glob("*/plan.json")):
+            folder = plan_file.parent
+            try:
+                cuts = json.loads(plan_file.read_text(encoding="utf-8")).get("cuts") or []
+                names = [(c.get("files") or {}).get("video") for c in cuts]
+            except (OSError, ValueError, AttributeError):
+                names = []
+            videos = [folder / n for n in names if n] or sorted(folder.glob("cut_*.mp4"))
+            for video in videos:
+                if video.exists():
+                    found.append((finished, str(video), video))
+    return [video for _, _, video in sorted(found)]
+
+
+def longcut_key(video: Path, jobs_dir: Path) -> str:
+    return video.relative_to(jobs_dir).as_posix()
+
+
+# -- title emphasis --------------------------------------------------------------------
+# Words that usually carry the emotion of a title. Accents are ignored when comparing.
+IMPACT_WORDS = {
+    "dor", "medo", "morte", "morrer", "perigo", "perigoso", "verdade", "mentira", "segredo", "erro", "erros",
+    "nunca", "sempre", "ninguem", "tudo", "nada", "fim", "vida", "amor", "odio", "felicidade", "sofrimento",
+    "solidao", "liberdade", "poder", "sentido", "proposito", "fracasso", "sucesso", "culpa", "vergonha",
+    "ansiedade", "tristeza", "raiva", "deus", "alma", "destino", "ignorancia", "sabedoria", "coragem",
+    "perder", "perdeu", "perda", "pior", "melhor", "maior", "real", "ilusao", "escravos", "escravo", "vazio",
+    "pain", "fear", "death", "truth", "lie", "secret", "never", "always", "nothing", "everything", "love",
+    "freedom", "power", "meaning", "failure", "success", "worst", "best",
+}
+STOP_WORDS = {
+    "a", "o", "as", "os", "um", "uma", "uns", "umas", "de", "do", "da", "dos", "das", "em", "no", "na", "nos",
+    "nas", "por", "para", "pra", "com", "sem", "sobre", "entre", "que", "e", "ou", "mas", "se", "como",
+    "quando", "onde", "porque", "por que", "seu", "sua", "seus", "suas", "meu", "minha", "isso", "isto",
+    "esse", "essa", "este", "esta", "aquilo", "ele", "ela", "eles", "elas", "voce", "voces", "nao", "sim",
+    "mais", "menos", "muito", "muita", "ja", "so", "ate", "ser", "estar", "ter", "fazer", "pode", "propria",
+    "proprio", "mesmo", "mesma", "mesmos", "outro", "outra", "todo", "toda", "todos", "todas", "coisa",
+    "coisas", "assim", "aqui", "tambem", "ainda", "depois", "antes", "sao", "foi", "era", "sido", "esta",
+    "estao", "tem", "vai", "vez", "the", "and", "of", "to", "in", "for", "with", "your", "you", "is", "are", "why", "how", "what",
+}
+
+
+def _plain(word: str) -> str:
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", word.lower()) if unicodedata.category(c) != "Mn")
+
+
+def emphasize(title: str, count: int = 2) -> str:
+    """Puts the `count` strongest words of the title in CAPITALS, like 'A DOR de perder'.
+
+    Leaves the title alone when it already has a word in capitals. Names (words that start
+    with a capital letter) and the part before a ':' (usually the speaker's name) are skipped.
+    """
+    if count <= 0:
+        return title
+    words = re.findall(r"\w+", title)
+    if any(len(w) >= 3 and w.isupper() and not w.isdigit() for w in words):
+        return title
+    start = title.find(":") + 1 if ":" in title[:60] else 0
+    candidates = []
+    for match in re.finditer(r"\w+", title[start:]):
+        word = match.group()
+        plain = _plain(word)
+        if word[0].isupper() and match.start() > 0 and title[start:][:match.start()].strip():
+            continue  # a name in the middle of the title
+        if plain in STOP_WORDS or len(word) < 3 or word.isdigit():
+            continue
+        score = (100 if plain in IMPACT_WORDS else 0) + len(word)
+        candidates.append((score, start + match.start(), word))
+    chosen = sorted(sorted(candidates, reverse=True)[:count], key=lambda c: c[1])
+    result = title
+    for _, position, word in reversed(chosen):
+        result = result[:position] + word.upper() + result[position + len(word):]
+    return result
+
+
+# -- what is already on the channel ----------------------------------------------------
+def iso_seconds(text: str) -> float | None:
+    """'PT1M5S' -> 65."""
+    match = re.fullmatch(r"P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?", text or "")
+    if not match or not text:
+        return None
+    days, hours, minutes, secs = (float(x) if x else 0.0 for x in match.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + secs
+
+
+def normalize_title(title: str) -> str:
+    """Lowercase, no accents, no punctuation, no hashtags: 'A DOR de perder!' -> 'a dor de perder'."""
+    import unicodedata
+    text = re.sub(r"#\w+", " ", title)
+    text = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+    return " ".join(re.findall(r"\w+", text))
+
+
+class ChannelIndex:
+    """Finds a video already on the channel by its title (and length, when known)."""
+
+    def __init__(self, videos: list[dict]):
+        self.videos = [(normalize_title(v.get("title", "")), v.get("seconds"), v["id"]) for v in videos]
+
+    def find(self, title: str, seconds: float | None = None) -> str | None:
+        from difflib import SequenceMatcher
+        wanted = normalize_title(title)
+        if not wanted:
+            return None
+        best, best_score = None, 0.0
+        for name, length, video_id in self.videos:
+            if not name:
+                continue
+            if name == wanted:
+                return video_id
+            score = SequenceMatcher(None, name, wanted).ratio()
+            same_length = seconds is not None and length is not None and abs(length - seconds) <= 2
+            if score >= 0.85 or (same_length and score >= 0.5):
+                if score > best_score:
+                    best, best_score = video_id, score
+        return best
+
+
+def longcut_seconds(video: Path) -> float | None:
+    """The cut's length from LongCut's plan.json, if it has one."""
+    plan_file = video.parent / "plan.json"
+    try:
+        for cut in json.loads(plan_file.read_text(encoding="utf-8")).get("cuts") or []:
+            if (cut.get("files") or {}).get("video") == video.name:
+                return float(cut.get("duration_seconds"))
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
