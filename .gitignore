@@ -1,0 +1,11 @@
+.env
+data/
+upload/
+app/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Google OAuth files (never commit)
+client_secret*.json
+youtube_token.json
