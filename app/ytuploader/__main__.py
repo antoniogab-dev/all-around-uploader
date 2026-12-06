@@ -121,7 +121,9 @@ def cmd_check(config: Config, log) -> int:
         log(f"   SupoClip: {config.supoclip_url} ({len(new) - len(posted)} to upload; "
             f"{len(posted)} already on the channel; {len(shorts) - len(new)} uploaded or skipped before; "
             f"{len(tiktok)} for TikTok ({limit // 60}:{limit % 60:02d} or longer); {len(clips)} in all).")
-    log(f"   Privacy: {config.privacy}. Publishing times: {', '.join(config.publish_times) or 'none'}.")
+    log(f"   Privacy: {config.privacy}. Short videos publish at: {', '.join(config.publish_times) or 'no schedule'}.")
+    if config.long_publish_time:
+        log(f"   Long videos (LongCut) publish at {config.long_publish_time}, one every {config.long_every_days} day(s).")
     return 0
 
 
@@ -201,14 +203,21 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
         return 0
     settings = youtube.UploadSettings(
         privacy=config.privacy, publish_times=config.publish_times, category=config.category,
-        made_for_kids=config.made_for_kids, default_tags=config.tags, caps_words=config.caps_words)
+        made_for_kids=config.made_for_kids, default_tags=config.tags, caps_words=config.caps_words,
+        long_time=config.long_publish_time, long_every_days=config.long_every_days)
     last = state.get("last_slot")
+    last_long = state.get("last_long_slot")
+    root = config.longcut_folder
+
+    def is_long(video: Path) -> bool:
+        return bool(root) and video.is_relative_to(root)
+
     try:
-        items = youtube.plan(videos, settings, datetime.fromisoformat(last) if last else None)
+        items = youtube.plan(videos, settings, datetime.fromisoformat(last) if last else None,
+                             is_long=is_long, last_long=datetime.fromisoformat(last_long) if last_long else None)
     except Exception as error:
         log(f"Problem reading the video details: {error}")
         return 1
-    root = config.longcut_folder
     for item in items:
         if root and item.video.is_relative_to(root):
             item.key = youtube.longcut_key(item.video, root)
@@ -254,11 +263,14 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
             return 1
 
     def remember(moment: datetime) -> None:
-        saved = state.get("last_slot")
-        if not saved or moment > datetime.fromisoformat(saved):
-            state.set("last_slot", moment.isoformat())
+        pass  # saved per kind (short or long) in uploaded() below
 
     def uploaded(item: youtube.Item, video_id: str) -> None:
+        if item.publish_at:
+            name = "last_long_slot" if is_long(item.video) else "last_slot"
+            saved = state.get(name)
+            if not saved or item.publish_at > datetime.fromisoformat(saved):
+                state.set(name, item.publish_at.isoformat())
         if item.key:
             _record(state, item.key, video_id)
         if item.key.startswith("supoclip/"):

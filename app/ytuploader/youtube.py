@@ -506,19 +506,50 @@ class UploadSettings:
     made_for_kids: bool = False
     default_tags: list[str] = field(default_factory=list)
     caps_words: int = 2
+    long_time: str = ""          # e.g. "20:00": publishing time of long videos (LongCut)
+    long_every_days: int = 3     # one long video every N days
+
+
+def long_slots(time_text: str, every_days: int, after: datetime, last_long: datetime | None,
+               count: int) -> list[datetime]:
+    """One slot every `every_days` days at `time_text`, after `after` and at least `every_days`
+    days after the last long video already scheduled."""
+    hour, minute = (int(x) for x in time_text.strip().split(":"))
+    every = timedelta(days=max(1, every_days))
+    after = after.astimezone()
+    if last_long:
+        last = last_long.astimezone()
+        first_day = (last + every).date()
+    else:
+        first_day = after.date()
+    moment = datetime(first_day.year, first_day.month, first_day.day, hour, minute).astimezone()
+    while moment <= after:
+        moment += timedelta(days=1) if not last_long else every
+    slots = []
+    for _ in range(count):
+        slots.append(moment)
+        moment = (moment + every).replace(hour=hour, minute=minute)
+    return slots
 
 
 def plan(videos: list[Path], settings: UploadSettings, last_slot: datetime | None,
-         now: datetime | None = None) -> list[Item]:
-    """Reads every video's details and gives a publish time to those without one."""
+         now: datetime | None = None, is_long: Callable[[Path], bool] | None = None,
+         last_long: datetime | None = None) -> list[Item]:
+    """Reads every video's details and gives a publish time to those without one.
+    Long videos (is_long) follow their own schedule (long_time every long_every_days days)."""
     now = now or datetime.now().astimezone()
     items = [read_item(v, settings.default_tags) for v in videos]
     for item in items:
         item.title = clean_title(emphasize(item.title, settings.caps_words))
     waiting = [i for i in items if not i.publish_at]
-    if settings.publish_times and waiting:
+    longs = [i for i in waiting if is_long and is_long(i.video)] if settings.long_time else []
+    shorts = [i for i in waiting if i not in longs]
+    if settings.publish_times and shorts:
         start = max(now, last_slot) if last_slot else now
-        for item, slot in zip(waiting, next_slots(settings.publish_times, start, len(waiting))):
+        for item, slot in zip(shorts, next_slots(settings.publish_times, start, len(shorts))):
+            item.publish_at = slot
+    if longs:
+        for item, slot in zip(longs, long_slots(settings.long_time, settings.long_every_days, now, last_long, len(longs))):
             item.publish_at = slot
     for item in items:
         if item.publish_at and item.publish_at <= now + timedelta(minutes=15):

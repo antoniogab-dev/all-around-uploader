@@ -534,3 +534,23 @@ def test_tiktok_draft_mode_and_stop_on_limit(tmp_path: Path, monkeypatch, capsys
     route_to(monkeypatch, supo2, tk2)
     main(["tiktok-upload", "--env", str(env2)])
     assert "MODE=draft" in capsys.readouterr().out
+
+
+def test_separate_schedules_for_shorts_and_long_videos(tmp_path: Path):
+    shorts_dir, long_dir = tmp_path / "s", tmp_path / "l"
+    shorts_dir.mkdir(); long_dir.mkdir()
+    for i in range(4):
+        (shorts_dir / f"s{i}.mp4").write_bytes(b"v")
+    for i in range(2):
+        (long_dir / f"l{i}.mp4").write_bytes(b"v")
+    videos = sorted(shorts_dir.iterdir()) + sorted(long_dir.iterdir())
+    settings = ytupload.UploadSettings(publish_times=["07:00", "10:30", "17:30"], long_time="20:00", long_every_days=3)
+    now = datetime(2030, 5, 1, 9, 0).astimezone()
+    items = ytupload.plan(videos, settings, None, now=now, is_long=lambda v: v.parent == long_dir)
+    got = {i.video.name: (i.publish_at.day, i.publish_at.hour, i.publish_at.minute) for i in items}
+    assert got["s0.mp4"] == (1, 10, 30) and got["s1.mp4"] == (1, 17, 30) and got["s2.mp4"] == (2, 7, 0) and got["s3.mp4"] == (2, 10, 30)
+    assert got["l0.mp4"] == (1, 20, 0) and got["l1.mp4"] == (4, 20, 0)
+    # next run: the long schedule continues 3 days after the last long video
+    last_long = datetime(2030, 5, 4, 20, 0).astimezone()
+    items = ytupload.plan([long_dir / "l0.mp4"], settings, None, now=now, is_long=lambda v: True, last_long=last_long)
+    assert (items[0].publish_at.day, items[0].publish_at.hour) == (7, 20)

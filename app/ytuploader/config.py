@@ -51,6 +51,8 @@ class Config:
     category: str = "27"
     tags: list[str] = field(default_factory=list)
     made_for_kids: bool = False
+    long_publish_time: str = ""
+    long_every_days: int = 3
     longcut_folder: Path | None = None
     caps_words: int = 2
     skip_posted: bool = True
@@ -80,6 +82,8 @@ class Config:
             category=get("CATEGORY", "27").strip(),
             tags=_list(get("TAGS")),
             made_for_kids=_bool(get("MADE_FOR_KIDS"), False),
+            long_publish_time=get("LONG_PUBLISH_TIME").strip(),
+            long_every_days=max(1, _int(get("LONG_EVERY_DAYS"), 3)),
             longcut_folder=Path(get("LONGCUT_FOLDER")) if get("LONGCUT_FOLDER").strip() else None,
             caps_words=_int(get("CAPS_WORDS"), 2),
             skip_posted=_bool(get("SKIP_ALREADY_POSTED"), True),

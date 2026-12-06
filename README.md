@@ -72,7 +72,7 @@ Before uploading, the program reads the list of videos on your channel and skips
 
 With `CAPS_WORDS=2` (the default), the two strongest words of each title go in capitals, for example "Cortella: O PERIGO de confundir informação com CONHECIMENTO". Names and the part before `:` are left alone, and so is a title that already has a word in capitals. `CAPS_WORDS=0` turns it off. Only the title changes, never the description.
 
-Settings are in `.env` (created the first time from `config.example.env`). With `PUBLISH_TIMES=12:00,18:00`, each video without its own `publish:` line gets the next free time, and YouTube makes it public at that moment by itself. `UPLOAD_FOLDER` can point to the folder where your cutting tool saves its videos.
+Settings are in `.env` (created the first time from `config.example.env`). With `PUBLISH_TIMES=07:00,10:30,17:30`, each short video without its own `publish:` line gets the next free time, and YouTube makes it public at that moment by itself. Long videos (LongCut) follow their own schedule: `LONG_PUBLISH_TIME=20:00` and `LONG_EVERY_DAYS=3` publish one at 20:00 every 3 days. The program remembers the last scheduled time of each kind, so the next run continues from there. `UPLOAD_FOLDER` can point to the folder where your cutting tool saves its videos.
 
 ## TikTok
 
