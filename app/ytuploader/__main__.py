@@ -89,6 +89,8 @@ def cmd_check(config: Config, log) -> int:
         log(f"YouTube problem: {error}")
         return 1
     log(f"YouTube OK: channel '{channel['snippet']['title']}' ({channel['id']}).")
+    if not youtube.YouTube(secret, _token_file(config)).can_upload_captions():
+        log("   Note: run login.bat again once, so the program can also add subtitles (captions).")
     _, index = channel_index(config, log)
     state = State(config.data_dir / "state.json")
 
@@ -204,7 +206,8 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
     settings = youtube.UploadSettings(
         privacy=config.privacy, publish_times=config.publish_times, category=config.category,
         made_for_kids=config.made_for_kids, default_tags=config.tags, caps_words=config.caps_words,
-        long_time=config.long_publish_time, long_every_days=config.long_every_days)
+        long_time=config.long_publish_time, long_every_days=config.long_every_days,
+        caption_language=config.caption_language, caption_name=config.caption_name)
     last = state.get("last_slot")
     last_long = state.get("last_long_slot")
     root = config.longcut_folder
@@ -238,17 +241,23 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
                 _record(state, item.key, f"on-channel:{found_id}")
             if item.key.startswith("supoclip/"):
                 supoclip.remove_cached(item.video)
-        items = waiting
-        if not items:
+        if not waiting:
             log("No new videos to upload.")
             return 0
+        if len(waiting) < len(items):  # give the freed times to the videos that are left
+            waiting = youtube.schedule(waiting, settings, datetime.fromisoformat(last) if last else None,
+                                       is_long=is_long,
+                                       last_long=datetime.fromisoformat(last_long) if last_long else None)
+        items = waiting
     if dry_run:
+        log("Upload order (generations interleaved):")
         for item in items:
             when = f"public on {item.publish_at:%d/%m/%Y %H:%M}" if item.publish_at else (item.privacy or settings.privacy)
             where = item.key or item.video.name
             log(f"{where}")
             log(f"   title: {item.title}")
             log(f"   {when}; thumbnail: {item.thumbnail.name if item.thumbnail else 'none'}; "
+                f"subtitles: {item.captions.name if item.captions else 'none'}; "
                 f"description: {len(item.description)} characters; tags: {', '.join(item.tags) or '-'}")
         log(f"Dry run: nothing was uploaded ({len(items)} video(s) waiting).")
         return 0
@@ -441,11 +450,85 @@ def cmd_tiktok_upload(config: Config, log, dry_run: bool) -> int:
     return 0
 
 
+def _describe_track(track: dict) -> str:
+    parts = [track.get("language") or "?", f"'{track.get('name')}'" if track.get("name") else "no name",
+             f"status {track.get('status') or '?'}"]
+    if track.get("isDraft"):
+        parts.append("DRAFT (hidden from viewers)")
+    if track.get("trackKind") and track.get("trackKind") != "standard":
+        parts.append(f"kind {track['trackKind']}")
+    if track.get("failureReason"):
+        parts.append(f"FAILED: {track['failureReason']}")
+    return ", ".join(parts)
+
+
+def cmd_captions(config: Config, log, video_id: str | None) -> int:
+    """Shows the subtitle tracks of the LongCut videos uploaded by this program (or of one video id)
+    and sends the .srt again to those that have none."""
+    secret = _client_secret(config, log)
+    if not secret:
+        return 1
+    yt = youtube.YouTube(secret, _token_file(config))
+    if not yt.can_upload_captions():
+        log("This sign-in has no permission for subtitles. Run login.bat again, then this again.")
+        return 1
+    state = State(config.data_dir / "state.json")
+    videos: list[tuple[str, Path | None]] = []
+    if video_id:
+        videos.append((video_id, None))
+    else:
+        for key, value in state.values.get("longcut_uploaded", {}).items():
+            if value and ":" not in value and config.longcut_folder:
+                videos.append((value, (config.longcut_folder / key).with_suffix(".srt")))
+    if not video_id:  # Shorts have no subtitle file, but get their language set too
+        for key, value in state.values.get("supoclip_uploaded", {}).items():
+            if value and ":" not in value:
+                try:
+                    if yt.ensure_language(value, config.caption_language):
+                        log(f"https://youtu.be/{value}: video language set to {config.caption_language}.")
+                except youtube.YouTubeError as error:
+                    log(f"https://youtu.be/{value}: could not set the language: {error}")
+    if not videos:
+        log("No uploaded LongCut videos to check.")
+        return 0
+    problems = 0
+    for vid, srt in videos:
+        log(f"https://youtu.be/{vid}" + (f"  ({srt.parent.name}/{srt.name})" if srt else ""))
+        try:
+            if yt.ensure_language(vid, config.caption_language):
+                log(f"   Video language set to {config.caption_language} (Studio needs it for subtitles).")
+        except youtube.YouTubeError as error:
+            log(f"   Could not set the video language: {error}")
+        try:
+            tracks = yt.list_captions(vid)
+        except youtube.YouTubeError as error:
+            log(f"   Could not read the subtitles: {error}")
+            problems += 1
+            continue
+        ours = [t for t in tracks if t.get("trackKind") != "asr"]
+        for track in tracks:
+            log(f"   track: {_describe_track(track)}")
+        if not tracks:
+            log("   no subtitle track")
+        if ours and not any(t.get("isDraft") or t.get("failureReason") for t in ours):
+            continue
+        problems += 1
+        if not srt or not srt.exists():
+            continue
+        try:
+            new_id = yt.insert_captions(vid, srt, config.caption_language, config.caption_name)
+            log(f"   Sent {srt.name} again (track {new_id}). YouTube shows it once the video is processed.")
+        except youtube.YouTubeError as error:
+            log(f"   Could not send {srt.name}: {error}")
+    log("All videos have their subtitles." if not problems else f"{problems} video(s) had a problem (see above).")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yt-uploader", description="Uploads videos to your YouTube channel.")
     parser.add_argument("command", nargs="?", default="upload", choices=["login", "check", "upload", "skip-existing",
-                                 "tiktok-login", "tiktok-check", "tiktok-upload"])
-    parser.add_argument("path", nargs="?", help="video file or folder (only for 'upload')")
+                                 "tiktok-login", "tiktok-check", "tiktok-upload", "captions"])
+    parser.add_argument("path", nargs="?", help="video file or folder (for 'upload'), or a YouTube video id (for 'captions')")
     parser.add_argument("--dry-run", action="store_true", help="only for 'upload': show what would happen")
     parser.add_argument("--env", default=str(ROOT / ".env"), help="settings file")
     args = parser.parse_args(argv)
@@ -462,6 +545,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_tiktok_check(config, log)
     if args.command == "tiktok-upload":
         return cmd_tiktok_upload(config, log, args.dry_run)
+    if args.command == "captions":
+        return cmd_captions(config, log, args.path)
     if args.command == "skip-existing":
         return cmd_skip_existing(config, log)
     return cmd_upload(config, log, args.path, args.dry_run)

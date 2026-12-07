@@ -77,6 +77,18 @@ class SupoClip:
         clips = self._get(f"/tasks/{task_id}/clips").get("clips") or []
         return sorted(clips, key=lambda c: c.get("clip_order") or 0)
 
+    def skipped(self, task_id: str) -> set[str]:
+        """Ids of the clips marked "Don't post" in SupoClip (empty for a SupoClip without that button)."""
+        try:
+            response = self.http.get(f"{self.base}/tasks/{task_id}/post-skips", headers=self.headers)
+        except httpx.TransportError as error:
+            raise SupoClipError(f"Could not reach SupoClip at {self.base} ({error}). Is SupoClip running?")
+        if response.status_code in (404, 405):
+            return set()
+        if response.status_code >= 400:
+            raise SupoClipError(f"SupoClip said {response.status_code} for the 'Don't post' list: {response.text[:300]}")
+        return {str(i) for i in response.json().get("clip_ids") or []}
+
     def descriptions(self, task_id: str) -> dict:
         """{clip id: {"summary", "hashtags", "description"}}. SupoClip writes the missing ones first."""
         return self._get(f"/tasks/{task_id}/clip-descriptions").get("clips") or {}
@@ -130,6 +142,13 @@ def fetch_new(sc: SupoClip, cache_dir: Path, done: set[str] | dict, log: Log = p
     for task in sc.finished_tasks():
         task_id = str(task["id"])
         clips = [c for c in sc.clips(task_id) if f"supoclip/{task_id}/{c['id']}" not in done]
+        if clips:
+            skipped = sc.skipped(task_id)
+            if skipped and any(str(c["id"]) in skipped for c in clips):
+                marked = [c for c in clips if str(c["id"]) in skipped]
+                log(f"SupoClip: {len(marked)} clip(s) in '{task.get('source_title') or task_id}' are marked "
+                    f"\"Don't post\". Skipped.")
+                clips = [c for c in clips if str(c["id"]) not in skipped]
         if min_seconds:  # TikTok run: only the long clips
             clips = [c for c in clips if for_tiktok(c, min_seconds)]
         long_ones = [c for c in clips if for_tiktok(c, max_seconds)]

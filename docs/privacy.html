@@ -15,7 +15,8 @@
 <ul>
 <li><strong>Sign-in tokens.</strong> After you sign in to YouTube (Google) and TikTok, the app keeps the access and refresh tokens in files on your own computer, so it can post for you. They are never sent anywhere except back to Google or TikTok.</li>
 <li><strong>Basic account information.</strong> The app reads your channel or account name (TikTok <code>user.info.basic</code>, YouTube channel details) only to show which account is connected, and the list of your own uploaded videos only to avoid posting the same video twice.</li>
-<li><strong>Your videos and texts.</strong> The videos, titles, descriptions and captions you choose are read from your computer and sent only to the platform you are posting to.</li>
+<li><strong>Your videos and texts.</strong> The videos, titles, descriptions, thumbnails and subtitle files (.srt/.vtt) you choose are read from your computer and sent only to the platform you are posting to.</li>
+<li><strong>Google permissions (scopes).</strong> <code>youtube.upload</code> to upload your videos and thumbnails, <code>youtube.readonly</code> to read your channel name and your own uploaded videos, and <code>youtube.force-ssl</code> only to add your subtitle files to the videos you upload, check them, and set the language of those videos (captions.insert, captions.list, videos.update). The app does not use these permissions to read, change or delete anything else.</li>
 </ul>
 <h2>What the app does not do</h2>
 <ul>

@@ -110,6 +110,13 @@ class FakeGoogle:
             if len(self.received) >= total:
                 return httpx.Response(200, json={"id": "VID123"})
             return httpx.Response(308, headers={"Range": f"bytes=0-{len(self.received) - 1}"})
+        if "/upload/youtube/v3/captions" in url:
+            self.caption_body = request.content
+            self.caption_type = request.headers["Content-Type"]
+            return httpx.Response(200, json={"id": "CAP1"})
+        if "/youtube/v3/captions" in url and "upload" not in url:
+            tracks = getattr(self, "tracks", {}).get(request.url.params["videoId"], [])
+            return httpx.Response(200, json={"items": [{"id": f"T{i}", "snippet": t} for i, t in enumerate(tracks)]})
         if "/thumbnails/set" in url:
             return httpx.Response(self.thumb_status, json={"error": {"message": "no", "errors": [{"reason": "forbidden"}]}})
         if "/youtube/v3/channels" in url:
@@ -119,6 +126,13 @@ class FakeGoogle:
             posted = getattr(self, "posted", [])
             return httpx.Response(200, json={"items": [
                 {"snippet": {"title": t, "resourceId": {"videoId": f"OLD{i}"}}} for i, (t, _) in enumerate(posted)]})
+        if "/youtube/v3/videos" in url and "upload" not in url and request.method == "PUT":
+            self.updated = getattr(self, "updated", []) + [json.loads(request.content)]
+            return httpx.Response(200, json={})
+        if "/youtube/v3/videos" in url and "upload" not in url and request.url.params.get("part") == "snippet":
+            snippets = getattr(self, "snippets", {})
+            vid = request.url.params["id"]
+            return httpx.Response(200, json={"items": [{"id": vid, "snippet": snippets[vid]}] if vid in snippets else []})
         if "/youtube/v3/videos" in url and "upload" not in url:
             posted = getattr(self, "posted", [])
             return httpx.Response(200, json={"items": [
@@ -271,8 +285,9 @@ def test_cli_longcut_upload_remembers_and_keeps_files(tmp_path: Path, monkeypatc
 class FakeSupoClip:
     """SupoClip API with one finished task (2 clips), one running task."""
 
-    def __init__(self, missing_description: bool = False):
+    def __init__(self, missing_description: bool = False, skipped: list[str] | None = None):
         self.missing_description = missing_description
+        self.skipped = skipped
         self.calls = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
@@ -291,6 +306,8 @@ class FakeSupoClip:
                  "video_url": "/tasks/t1/clips/c3/file"},
                 {"id": "c1", "clip_order": 1, "hook_title": "A dor de perder um carro especial",
                  "video_url": "/tasks/t1/clips/c1/file"}]})
+        if path == "/tasks/t1/post-skips" and self.skipped is not None:
+            return httpx.Response(200, json={"clip_ids": self.skipped})
         if path == "/tasks/t1/clip-descriptions":
             clips = {"c1": {"summary": "Resumo um.", "hashtags": ["carros", "perda"],
                             "description": "Resumo um.\n\nTikTok: @azphilosophyofc\n\n#carros #perda"}}
@@ -554,3 +571,127 @@ def test_separate_schedules_for_shorts_and_long_videos(tmp_path: Path):
     last_long = datetime(2030, 5, 4, 20, 0).astimezone()
     items = ytupload.plan([long_dir / "l0.mp4"], settings, None, now=now, is_long=lambda v: True, last_long=last_long)
     assert (items[0].publish_at.day, items[0].publish_at.hour) == (7, 20)
+
+
+def test_captions_sent_with_video(tmp_path: Path):
+    secret = write_client(tmp_path)
+    token = tmp_path / "data" / "youtube_token.json"
+    write_token(token)
+    fake = FakeGoogle()
+    yt = ytupload.YouTube(secret, token, client=httpx.Client(transport=httpx.MockTransport(fake)))
+    folder = tmp_path / "upload"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"video")
+    (folder / "a.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOla\n", encoding="utf-8")
+    settings = ytupload.UploadSettings(caption_language="pt-BR", caption_name="Portugues")
+    items = ytupload.plan(ytupload.find_videos(folder), settings, None)
+    assert items[0].captions == folder / "a.srt"
+    logs = []
+    assert ytupload.run_uploads(yt, items, settings, folder / "done", lambda m: None, log=logs.append) == 1
+    assert fake.meta["snippet"]["defaultLanguage"] == fake.meta["snippet"]["defaultAudioLanguage"] == "pt-BR"
+    assert fake.caption_type.startswith("multipart/related; boundary=")
+    assert b'"videoId": "VID123"' in fake.caption_body and b'"language": "pt-BR"' in fake.caption_body
+    assert b"00:00:00,000 --> 00:00:01,000" in fake.caption_body
+    assert any("Subtitles added" in line for line in logs)
+    assert (folder / "done" / "a.srt").exists()
+
+
+def test_old_login_skips_captions(tmp_path: Path):
+    secret = write_client(tmp_path)
+    token = tmp_path / "data" / "youtube_token.json"
+    token.parent.mkdir(parents=True)
+    token.write_text(json.dumps({"refresh_token": "R", "access_token": "OLD", "expires_at": time.time() + 3600,
+                                 "scope": "https://www.googleapis.com/auth/youtube.upload"}))
+    fake = FakeGoogle()
+    yt = ytupload.YouTube(secret, token, client=httpx.Client(transport=httpx.MockTransport(fake)))
+    assert not yt.can_upload_captions()
+    folder = tmp_path / "upload"
+    folder.mkdir()
+    (folder / "a.mp4").write_bytes(b"video")
+    (folder / "a.srt").write_text("x")
+    settings = ytupload.UploadSettings()
+    logs = []
+    ytupload.run_uploads(yt, ytupload.plan(ytupload.find_videos(folder), settings, None), settings, None,
+                         lambda m: None, log=logs.append)
+    assert not hasattr(fake, "caption_body")
+    assert any("login.bat again" in line for line in logs)
+
+
+def test_generations_are_interleaved(tmp_path: Path):
+    videos = []
+    for gen, count in (("g1", 3), ("g2", 1), ("g3", 2)):
+        folder = tmp_path / gen
+        folder.mkdir()
+        for n in range(count):
+            video = folder / f"cut_{n}.mp4"
+            video.write_bytes(b"v")
+            (folder / f"cut_{n}.txt").write_text(f"{gen} corte {n}\nDesc")
+            videos.append(video)
+    now = datetime(2026, 12, 7, 8, 0).astimezone()
+    settings = ytupload.UploadSettings(publish_times=["07:00", "10:30", "17:30"], caps_words=0)
+    items = ytupload.plan(videos, settings, None, now=now)
+    assert [i.title for i in items] == ["g1 corte 0", "g2 corte 0", "g3 corte 0",
+                                        "g1 corte 1", "g3 corte 1", "g1 corte 2"]
+    assert [i.publish_at.strftime("%d %H:%M") for i in items] == [
+        "07 10:30", "07 17:30", "08 07:00", "08 10:30", "08 17:30", "09 07:00"]
+    # a video dropped later (already on the channel) frees its time for the rest
+    rest = ytupload.schedule(items[1:], settings, None, now=now)
+    assert [i.title for i in rest][:2] == ["g2 corte 0", "g3 corte 0"]
+    assert rest[0].publish_at.strftime("%d %H:%M") == "07 10:30"
+
+
+def test_long_and_short_alternate_in_upload_order(tmp_path: Path):
+    longs_dir, shorts_dir = tmp_path / "long", tmp_path / "short"
+    videos = []
+    for folder, count in ((shorts_dir, 4), (longs_dir, 2)):
+        folder.mkdir()
+        for n in range(count):
+            video = folder / f"{folder.name}{n}.mp4"
+            video.write_bytes(b"v")
+            videos.append(video)
+    now = datetime(2026, 12, 7, 8, 0).astimezone()
+    settings = ytupload.UploadSettings(publish_times=["10:30", "17:30"], long_time="20:00", long_every_days=3)
+    items = ytupload.plan(videos, settings, None, now=now, is_long=lambda v: v.parent == longs_dir)
+    assert [i.video.stem for i in items] == ["short0", "long0", "short1", "long1", "short2", "short3"]
+
+
+def test_supoclip_dont_post_marks_are_skipped(tmp_path: Path):
+    from ytuploader import supoclip
+    fake = FakeSupoClip(skipped=["c1"])
+    sc = supoclip.SupoClip("http://127.0.0.1:8000", "KEY", client=httpx.Client(transport=httpx.MockTransport(fake)))
+    logs = []
+    found = supoclip.fetch_new(sc, tmp_path, {}, log=logs.append, max_seconds=90)
+    assert [key for _, key in found] == ["supoclip/t1/c2"]
+    assert any("Don't post" in line for line in logs)
+    assert "/tasks/t1/clips/c1/file" not in fake.calls  # never downloaded
+
+
+def test_captions_command_lists_and_resends(tmp_path: Path, monkeypatch, capsys):
+    jobs = tmp_path / "jobs"
+    folder = make_longcut(jobs)
+    (folder / "cut_01.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOi\n", encoding="utf-8")
+    (folder / "cut_02.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOi\n", encoding="utf-8")
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    (tmp_path / "data" / "state.json").write_text(json.dumps({"longcut_uploaded": {
+        "job1/out/mario/cut_01.mp4": "VOK", "job1/out/mario/cut_02.mp4": "VNONE", "x.mp4": "on-channel:OLD"}}))
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\nLONGCUT_FOLDER={jobs}\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    fake = FakeGoogle()
+    fake.tracks = {"VOK": [{"language": "pt-BR", "name": "", "status": "serving", "isDraft": False,
+                            "trackKind": "standard"}],
+                   "VNONE": [{"language": "pt", "status": "serving", "trackKind": "asr"}]}
+    fake.snippets = {"VOK": {"title": "A", "categoryId": "27", "defaultLanguage": "pt-BR", "defaultAudioLanguage": "pt-BR"},
+                     "VNONE": {"title": "B", "description": "D", "tags": ["x"], "categoryId": "27"}}
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(fake)))
+    assert main(["captions", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert fake.updated == [{"id": "VNONE", "snippet": {"title": "B", "description": "D", "tags": ["x"], "categoryId": "27",
+                                                        "defaultLanguage": "pt-BR", "defaultAudioLanguage": "pt-BR"}}]
+    assert "Video language set to pt-BR" in out
+    assert "pt-BR, no name, status serving" in out
+    assert "Sent cut_02.srt again" in out
+    assert b'"videoId": "VNONE"' in fake.caption_body
+    assert "OLD" not in out

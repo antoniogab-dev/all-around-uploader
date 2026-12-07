@@ -30,7 +30,10 @@ Log = Callable[[str], None]
 SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
+    "https://www.googleapis.com/auth/youtube.force-ssl",  # needed by captions.insert
 ]
+CAPTION_SCOPE = "https://www.googleapis.com/auth/youtube.force-ssl"
+CAPTION_EXTENSIONS = [".srt", ".vtt"]
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 API = "https://www.googleapis.com/youtube/v3"
@@ -314,6 +317,51 @@ class YouTube:
         received = response.headers.get("Range")
         return int(received.split("-")[1]) + 1 if received else 0
 
+    def can_upload_captions(self) -> bool:
+        """Sign-ins made before captions were added lack the youtube.force-ssl permission."""
+        scope = self.token.get("scope", "")
+        return not scope or CAPTION_SCOPE in scope.split()
+
+    def insert_captions(self, video_id: str, file: Path, language: str, name: str = "") -> str:
+        """captions.insert: adds a subtitle track (.srt/.vtt) to the video. Returns the caption id."""
+        boundary = "ytuploader" + secrets.token_hex(8)
+        meta = {"snippet": {"videoId": video_id, "language": language, "name": name, "isDraft": False}}
+        body = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{json.dumps(meta)}\r\n"
+                f"--{boundary}\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+        body += file.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        response = self.http.post(f"{UPLOAD_API}/captions", params={"uploadType": "multipart", "part": "snippet"},
+                                  headers=self._headers(**{"Content-Type": f"multipart/related; boundary={boundary}"}),
+                                  content=body)
+        if response.status_code == 403 and "insufficient" in response.text.lower():
+            raise YouTubeError("The YouTube sign-in has no permission for subtitles yet. Run login.bat again.")
+        if response.status_code != 200:
+            raise self._error(response)
+        return response.json().get("id", "")
+
+    def ensure_language(self, video_id: str, language: str) -> bool:
+        """videos.update: sets the video's language (title/description and audio) when it has none,
+        keeping the rest of the snippet. Returns True when it changed something. 51 quota units."""
+        items = self._api("videos", part="snippet", id=video_id).get("items") or []
+        if not items:
+            raise YouTubeError(f"Video {video_id} not found on the channel.")
+        snippet = items[0]["snippet"]
+        if snippet.get("defaultLanguage") and snippet.get("defaultAudioLanguage"):
+            return False
+        body = {"id": video_id, "snippet": {
+            key: snippet[key] for key in ("title", "description", "tags", "categoryId") if key in snippet}}
+        body["snippet"]["defaultLanguage"] = snippet.get("defaultLanguage") or language
+        body["snippet"]["defaultAudioLanguage"] = snippet.get("defaultAudioLanguage") or language
+        response = self.http.put(f"{API}/videos", params={"part": "snippet"}, json=body, headers=self._headers())
+        if response.status_code != 200:
+            raise self._error(response)
+        return True
+
+    def list_captions(self, video_id: str) -> list[dict]:
+        """captions.list: the video's subtitle tracks (snippet: language, name, status, isDraft,
+        trackKind, failureReason). Costs 50 quota units."""
+        return [item.get("snippet", {}) | {"id": item.get("id", "")}
+                for item in self._api("captions", part="snippet", videoId=video_id).get("items") or []]
+
     def set_thumbnail(self, video_id: str, image: Path) -> None:
         mime = mimetypes.guess_type(image.name)[0] or "image/jpeg"
         response = self.http.post(f"{UPLOAD_API}/thumbnails/set", params={"videoId": video_id},
@@ -333,21 +381,22 @@ class Item:
     description: str = ""
     tags: list[str] = field(default_factory=list)
     thumbnail: Path | None = None
+    captions: Path | None = None
     privacy: str = ""
     publish_at: datetime | None = None
     key: str = ""  # how the state file remembers this video (only for videos that are not moved)
     move_when_done: bool = True
+    auto_slot: bool = False  # publish time given by the schedule (not by the .txt)
 
-    def body(self, privacy: str, category: str, made_for_kids: bool) -> dict:
+    def body(self, privacy: str, category: str, made_for_kids: bool, language: str = "") -> dict:
         status: dict = {"privacyStatus": privacy, "selfDeclaredMadeForKids": made_for_kids}
         if self.publish_at:
             status["privacyStatus"] = "private"  # YouTube requires private for scheduled videos
             status["publishAt"] = self.publish_at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
-        return {
-            "snippet": {"title": self.title, "description": self.description, "tags": self.tags,
-                        "categoryId": category},
-            "status": status,
-        }
+        snippet = {"title": self.title, "description": self.description, "tags": self.tags, "categoryId": category}
+        if language:  # Studio only takes subtitles once the video has a language
+            snippet["defaultLanguage"] = snippet["defaultAudioLanguage"] = language
+        return {"snippet": snippet, "status": status}
 
 
 def clean_title(text: str) -> str:
@@ -457,6 +506,10 @@ def read_item(video: Path, default_tags: list[str]) -> Item:
                 break
         if item.thumbnail:
             break
+    for ext in CAPTION_EXTENSIONS:
+        if video.with_suffix(ext).exists():
+            item.captions = video.with_suffix(ext)
+            break
     if item.privacy and item.privacy not in PRIVACY:
         raise YouTubeError(f"{video.name}: privacy must be private, unlisted or public (got '{item.privacy}').")
     # YouTube allows 500 characters of tags in total
@@ -506,6 +559,8 @@ class UploadSettings:
     made_for_kids: bool = False
     default_tags: list[str] = field(default_factory=list)
     caps_words: int = 2
+    caption_language: str = "pt-BR"
+    caption_name: str = ""
     long_time: str = ""          # e.g. "20:00": publishing time of long videos (LongCut)
     long_every_days: int = 3     # one long video every N days
 
@@ -532,18 +587,49 @@ def long_slots(time_text: str, every_days: int, after: datetime, last_long: date
     return slots
 
 
+def generation(video: Path) -> str:
+    """Which generation (source video) a cut belongs to: LongCut out/<slug>, SupoClip's task folder,
+    or the folder the file is in."""
+    return str(video.parent)
+
+
+def interleave(items: list[Item]) -> list[Item]:
+    """One cut from generation 1, then one from 2, 3, ..., then the second cut of each, and so on.
+    Generations keep the order they were found in; cuts keep their order inside a generation."""
+    groups: dict[str, list[Item]] = {}
+    for item in items:
+        groups.setdefault(generation(item.video), []).append(item)
+    queues = list(groups.values())
+    mixed = []
+    for round_ in range(max((len(q) for q in queues), default=0)):
+        mixed += [q[round_] for q in queues if round_ < len(q)]
+    return mixed
+
+
 def plan(videos: list[Path], settings: UploadSettings, last_slot: datetime | None,
          now: datetime | None = None, is_long: Callable[[Path], bool] | None = None,
          last_long: datetime | None = None) -> list[Item]:
     """Reads every video's details and gives a publish time to those without one.
-    Long videos (is_long) follow their own schedule (long_time every long_every_days days)."""
-    now = now or datetime.now().astimezone()
+    Long videos (is_long) follow their own schedule (long_time every long_every_days days).
+    The cuts of different generations are interleaved (see interleave)."""
     items = [read_item(v, settings.default_tags) for v in videos]
     for item in items:
         item.title = clean_title(emphasize(item.title, settings.caps_words))
-    waiting = [i for i in items if not i.publish_at]
-    longs = [i for i in waiting if is_long and is_long(i.video)] if settings.long_time else []
-    shorts = [i for i in waiting if i not in longs]
+        item.auto_slot = not item.publish_at
+    return schedule(items, settings, last_slot, now, is_long, last_long)
+
+
+def schedule(items: list[Item], settings: UploadSettings, last_slot: datetime | None,
+             now: datetime | None = None, is_long: Callable[[Path], bool] | None = None,
+             last_long: datetime | None = None) -> list[Item]:
+    """(Re)gives the schedule's publish times, in interleaved order. Returns the items in upload order."""
+    now = now or datetime.now().astimezone()
+    for item in items:
+        if item.auto_slot:
+            item.publish_at = None
+    waiting = [i for i in items if i.auto_slot]
+    longs = interleave([i for i in waiting if is_long and is_long(i.video)]) if settings.long_time else []
+    shorts = interleave([i for i in waiting if i not in longs])
     if settings.publish_times and shorts:
         start = max(now, last_slot) if last_slot else now
         for item, slot in zip(shorts, next_slots(settings.publish_times, start, len(shorts))):
@@ -554,12 +640,23 @@ def plan(videos: list[Path], settings: UploadSettings, last_slot: datetime | Non
     for item in items:
         if item.publish_at and item.publish_at <= now + timedelta(minutes=15):
             item.publish_at = None  # YouTube refuses times in the past; publish with the normal privacy
-    return items
+    # Upload order: each schedule in time order (so a stop leaves no gap), long and short videos alternating,
+    # so the long ones don't wait behind days of Shorts.
+    by_time = sorted((i for i in items if i.publish_at), key=lambda i: i.publish_at)
+    timed_longs = [i for i in by_time if i in longs]
+    timed_others = [i for i in by_time if i not in longs]
+    timed = []
+    for n in range(max(len(timed_longs), len(timed_others))):
+        timed += [q[n] for q in (timed_others, timed_longs) if n < len(q)]
+    rest = [i for i in items if not i.auto_slot and not i.publish_at]
+    rest += [i for i in shorts + longs if not i.publish_at]
+    return timed + rest
 
 
 def move_done(item: Item, done_dir: Path) -> None:
     done_dir.mkdir(parents=True, exist_ok=True)
-    for path in [item.video, item.video.with_suffix(".txt"), item.video.with_suffix(".json"), item.thumbnail]:
+    for path in [item.video, item.video.with_suffix(".txt"), item.video.with_suffix(".json"), item.thumbnail,
+                 item.captions]:
         if path and path.exists():
             target = done_dir / path.name
             if target.exists():
@@ -577,7 +674,8 @@ def run_uploads(yt: "YouTube", items: list[Item], settings: UploadSettings, done
         when = f", goes public {item.publish_at:%d/%m %H:%M}" if item.publish_at else f", {privacy}"
         log(f"[{number}/{len(items)}] {item.video.name} -> '{item.title}'{when}")
         try:
-            video_id = yt.upload(item.video, item.body(privacy, settings.category, settings.made_for_kids), log=log)
+            video_id = yt.upload(item.video, item.body(privacy, settings.category, settings.made_for_kids,
+                                                             settings.caption_language), log=log)
         except YouTubeError as error:
             log(f"   FAILED: {error}")
             if "quota" in str(error).lower() or "uploadLimitExceeded" in str(error):
@@ -591,6 +689,15 @@ def run_uploads(yt: "YouTube", items: list[Item], settings: UploadSettings, done
                 log(f"   Thumbnail set ({item.thumbnail.name}).")
             except YouTubeError as error:
                 log(f"   Thumbnail not set: {error}")
+        if item.captions:
+            if not yt.can_upload_captions():
+                log("   Subtitles not sent: run login.bat again to allow subtitles (one time only).")
+            else:
+                try:
+                    yt.insert_captions(video_id, item.captions, settings.caption_language, settings.caption_name)
+                    log(f"   Subtitles added ({item.captions.name}).")
+                except YouTubeError as error:
+                    log(f"   Subtitles not added: {error}")
         if item.publish_at:
             remember_slot(item.publish_at)
         if on_uploaded:
