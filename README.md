@@ -74,6 +74,10 @@ Before uploading, the program reads the list of videos on your channel and skips
 
 With `CAPS_WORDS=2` (the default), the two strongest words of each title go in capitals, for example "Cortella: O PERIGO de confundir informação com CONHECIMENTO". Names and the part before `:` are left alone, and so is a title that already has a word in capitals. `CAPS_WORDS=0` turns it off. Only the title changes, never the description.
 
+### Playlists
+
+Each video goes into the playlist of the thinker it talks about (Cortella, Clóvis de Barros, Karnal, Pondé; change the list with `PLAYLIST_PEOPLE`). The program looks for the name in the title and description. If your channel already has a playlist with that name in its title, it uses it; if not, it creates "Cortes de <name>" (`PLAYLIST_TITLE`). **`playlists.bat`** does the same for the videos already on the channel. `preview.bat` shows which playlist each video will go to. `PLAYLISTS=false` turns it off.
+
 ### Mixed generations
 
 Cuts from different source videos (each LongCut job, each SupoClip video) are interleaved: first one cut from generation 1, then one from 2, then 3, and back to 1. Shorts and long videos are mixed this way, each on its own schedule. `preview.bat` shows the order and the times without uploading anything.
@@ -83,6 +87,16 @@ Cuts from different source videos (each LongCut job, each SupoClip video) are in
 A `.srt` or `.vtt` file with the same name as the video (LongCut writes `cut_01.srt` next to `cut_01.mp4`) is added to the video as a subtitle track, in the language set by `CAPTION_LANGUAGE` (default `pt-BR`). This needs the YouTube permission `youtube.force-ssl`: if you signed in before this feature existed, run `login.bat` once more. `captions.bat` lists the subtitle tracks of the LongCut videos already uploaded (language, status, draft, errors) and sends the `.srt` again to any video that has none (each check costs 50 quota units, each send 400). The track only shows in YouTube Studio after the video finishes processing: Studio, left menu "Subtitles", then the video. SupoClip has no subtitle files (its clips have the subtitles burned into the picture), so only LongCut cuts and your own files get a subtitle track.
 
 Settings are in `.env` (created the first time from `config.example.env`). With `PUBLISH_TIMES=07:00,10:30,17:30`, each short video without its own `publish:` line gets the next free time, and YouTube makes it public at that moment by itself. Long videos (LongCut) follow their own schedule: `LONG_PUBLISH_TIME=20:00` and `LONG_EVERY_DAYS=3` publish one at 20:00 every 3 days. The program remembers the last scheduled time of each kind, so the next run continues from there. `UPLOAD_FOLDER` can point to the folder where your cutting tool saves its videos.
+
+## Instagram
+
+Every Short sent to YouTube also goes to Instagram as a Reel, **at the same time it goes public on YouTube** (long LongCut videos don't). Instagram's API cannot schedule posts, so the program keeps a copy of each Short in `data\instagram` and posts it when its time comes. The caption is the title (with the words in capitals) and the description.
+
+1. Put `IG_ACCESS_TOKEN` (and `IG_USER_ID`) from your Meta app in `.env`. Run **`instagram-check.bat`** to test.
+2. Run **`instagram-schedule.bat`** once. It creates a Windows task that runs every 15 minutes without opening a window and posts the Reels whose time has come. The PC must be on and you signed in to Windows; if it was off, the late Reels go out on the next run. `instagram-unschedule.bat` removes the task.
+3. Shorts uploaded to YouTube before this was set up: **`instagram-queue-existing.bat`** (SupoClip running) queues the ones still scheduled on YouTube.
+
+`instagram-check.bat` lists the Reels waiting and any errors. `instagram-post.bat` posts the due ones right now. A Reel that fails 5 times stays in `data\instagram` and is not tried again.
 
 ## TikTok
 

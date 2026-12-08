@@ -253,11 +253,14 @@ class YouTube:
             if not token:
                 break
         seconds: dict[str, float] = {}
+        publish: dict[str, str] = {}
         for start in range(0, len(ids), 50):
-            page = self._api("videos", part="contentDetails", id=",".join(ids[start:start + 50]))
+            page = self._api("videos", part="contentDetails,status", id=",".join(ids[start:start + 50]))
             for entry in page.get("items") or []:
                 seconds[entry["id"]] = iso_seconds((entry.get("contentDetails") or {}).get("duration", ""))
-        return [{"id": i, "title": titles[i], "seconds": seconds.get(i)} for i in ids]
+                publish[entry["id"]] = (entry.get("status") or {}).get("publishAt", "")
+        return [{"id": i, "title": titles[i], "seconds": seconds.get(i), "publish_at": publish.get(i, "")}
+                for i in ids]
 
     def upload(self, video: Path, body: dict, log: Log = print) -> str:
         """Resumable upload. Returns the new video id."""
@@ -355,6 +358,18 @@ class YouTube:
         if response.status_code != 200:
             raise self._error(response)
         return True
+
+    def videos_info(self, ids: list[str]) -> dict[str, dict]:
+        """{id: {"title", "description", "privacyStatus", "publishAt"}} for videos of the channel."""
+        found: dict[str, dict] = {}
+        for start in range(0, len(ids), 50):
+            data = self._api("videos", part="snippet,status", id=",".join(ids[start:start + 50]))
+            for item in data.get("items") or []:
+                snippet, status = item.get("snippet", {}), item.get("status", {})
+                found[item["id"]] = {"title": snippet.get("title", ""), "description": snippet.get("description", ""),
+                                     "privacyStatus": status.get("privacyStatus", ""),
+                                     "publishAt": status.get("publishAt", "")}
+        return found
 
     def list_captions(self, video_id: str) -> list[dict]:
         """captions.list: the video's subtitle tracks (snippet: language, name, status, isDraft,
@@ -630,12 +645,13 @@ def schedule(items: list[Item], settings: UploadSettings, last_slot: datetime | 
     waiting = [i for i in items if i.auto_slot]
     longs = interleave([i for i in waiting if is_long and is_long(i.video)]) if settings.long_time else []
     shorts = interleave([i for i in waiting if i not in longs])
+    soon = now + timedelta(minutes=16)  # YouTube needs the time a bit ahead: never pick a slot closer than this
     if settings.publish_times and shorts:
-        start = max(now, last_slot) if last_slot else now
+        start = max(soon, last_slot) if last_slot else soon
         for item, slot in zip(shorts, next_slots(settings.publish_times, start, len(shorts))):
             item.publish_at = slot
     if longs:
-        for item, slot in zip(longs, long_slots(settings.long_time, settings.long_every_days, now, last_long, len(longs))):
+        for item, slot in zip(longs, long_slots(settings.long_time, settings.long_every_days, soon, last_long, len(longs))):
             item.publish_at = slot
     for item in items:
         if item.publish_at and item.publish_at <= now + timedelta(minutes=15):
@@ -820,6 +836,24 @@ class ChannelIndex:
 
     def __init__(self, videos: list[dict]):
         self.videos = [(normalize_title(v.get("title", "")), v.get("seconds"), v["id"]) for v in videos]
+        self.ids = {v["id"] for v in videos}
+        self.raw = videos
+        self.claimed: set[str] = set()  # each channel video stands for one cut only
+
+    def claim(self, video_id: str) -> None:
+        self.claimed.add(video_id)
+
+    def last_scheduled(self, long: bool, now: datetime, long_from_seconds: float = 180) -> datetime | None:
+        """The latest future publish time already scheduled on the channel, for long or short videos."""
+        found = None
+        for video in self.raw:
+            when = video.get("publish_at")
+            if not when or video.get("seconds") is None or (video["seconds"] > long_from_seconds) != long:
+                continue
+            moment = datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone()
+            if moment > now and (found is None or moment > found):
+                found = moment
+        return found
 
     def find(self, title: str, seconds: float | None = None) -> str | None:
         from difflib import SequenceMatcher
@@ -828,15 +862,18 @@ class ChannelIndex:
             return None
         best, best_score = None, 0.0
         for name, length, video_id in self.videos:
-            if not name:
+            if not name or video_id in self.claimed:
                 continue
             if name == wanted:
+                self.claimed.add(video_id)
                 return video_id
             score = SequenceMatcher(None, name, wanted).ratio()
             same_length = seconds is not None and length is not None and abs(length - seconds) <= 2
             if score >= 0.85 or (same_length and score >= 0.5):
                 if score > best_score:
                     best, best_score = video_id, score
+        if best:
+            self.claimed.add(best)
         return best
 
 

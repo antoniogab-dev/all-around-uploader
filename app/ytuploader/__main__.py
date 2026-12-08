@@ -8,6 +8,12 @@
     python -m ytuploader tiktok-check        tests the TikTok connection
     python -m ytuploader tiktok-upload       posts the long SupoClip clips (1:30 or more) on TikTok
     python -m ytuploader skip-existing       marks the LongCut cuts and SupoClip clips that exist today as done
+    python -m ytuploader captions [VIDEO_ID] checks the subtitles (and video language) of uploaded videos
+    python -m ytuploader playlists           puts the videos already on the channel in their thinker's playlist
+    python -m ytuploader instagram-check     tests the Instagram connection and shows the Reels waiting
+    python -m ytuploader instagram-post      posts the Reels whose YouTube time has come
+    python -m ytuploader instagram-queue-existing  queues the Shorts already scheduled on YouTube
+    python -m ytuploader instagram-schedule  creates the Windows task that runs instagram-post every 15 min
 """
 
 from __future__ import annotations
@@ -19,8 +25,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import supoclip, tiktok, youtube
-from .config import Config
+from . import instagram_queue, playlists, supoclip, tiktok, youtube
+from .config import Config, update_env_file
+from .instagram import Instagram, InstagramError
 
 ROOT = Path(__file__).resolve().parents[2]  # the yt-uploader folder (holds .env)
 
@@ -91,8 +98,10 @@ def cmd_check(config: Config, log) -> int:
     log(f"YouTube OK: channel '{channel['snippet']['title']}' ({channel['id']}).")
     if not youtube.YouTube(secret, _token_file(config)).can_upload_captions():
         log("   Note: run login.bat again once, so the program can also add subtitles (captions).")
-    _, index = channel_index(config, log)
+    yt_index, index = channel_index(config, log)
     state = State(config.data_dir / "state.json")
+    if index and yt_index:
+        _forget_deleted(state, index, yt_index, log)
 
     def on_channel(title: str, seconds: float | None) -> bool:
         return bool(index and title and index.find(title, seconds))
@@ -134,6 +143,45 @@ def _record(state: State, key: str, video_id: str) -> None:
     done = dict(state.values.get(name, {}))
     done[key] = video_id
     state.set(name, done)
+
+
+def _forget_deleted(state: State, index: "youtube.ChannelIndex", yt: "youtube.YouTube", log) -> None:
+    """Keeps the memory in line with the channel: cuts whose video was deleted go back to the queue,
+    a channel video counts for one cut only, and the videos still remembered are claimed in the index."""
+    for name in ("longcut_uploaded", "supoclip_uploaded"):
+        done = dict(state.values.get(name, {}))
+
+        def video_of(value: str) -> str:
+            if not value or value == "skipped":
+                return ""
+            return value.split(":", 1)[1] if value.startswith("on-channel:") else value
+
+        missing = sorted({video_of(v) for v in done.values()} - index.ids - {""})
+        still_there: set[str] = set()
+        if missing:
+            try:
+                still_there = set(yt.videos_info(missing))  # double check one by one before forgetting
+            except youtube.YouTubeError:
+                still_there = set(missing)
+        seen: set[str] = set()
+        changed = False
+        for key, value in list(done.items()):
+            vid = video_of(value)
+            if not vid:
+                continue
+            if vid in missing and vid not in still_there:
+                log(f"https://youtu.be/{vid} is no longer on the channel: '{key.rsplit('/', 1)[-1]}' goes back to the queue.")
+                del done[key]
+                changed = True
+            elif vid in seen and value.startswith("on-channel:"):
+                log(f"https://youtu.be/{vid} was counted for two cuts; '{key.rsplit('/', 1)[-1]}' goes back to the queue.")
+                del done[key]
+                changed = True
+            else:
+                seen.add(vid)
+                index.claim(vid)
+        if changed:
+            state.set(name, done)
 
 
 def channel_index(config: Config, log) -> tuple["youtube.YouTube | None", "youtube.ChannelIndex | None"]:
@@ -199,6 +247,8 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
         return 1
     state = State(config.data_dir / "state.json")
     yt, index = channel_index(config, log)
+    if index and yt:
+        _forget_deleted(state, index, yt, log)
     videos, done_dir, supoclip_keys = collect(config, target, state, log, index)
     if not videos:
         log("No new videos to upload.")
@@ -210,6 +260,14 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
         caption_language=config.caption_language, caption_name=config.caption_name)
     last = state.get("last_slot")
     last_long = state.get("last_long_slot")
+    if index:
+        # The channel is the truth: videos deleted there go back to the queue, and the schedule
+        # continues after what is really scheduled on YouTube.
+        now = datetime.now().astimezone()
+        real = index.last_scheduled(False, now)
+        real_long = index.last_scheduled(True, now)
+        last = real.isoformat() if real else ""
+        last_long = real_long.isoformat() if real_long else ""
     root = config.longcut_folder
 
     def is_long(video: Path) -> bool:
@@ -259,6 +317,9 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
             log(f"   {when}; thumbnail: {item.thumbnail.name if item.thumbnail else 'none'}; "
                 f"subtitles: {item.captions.name if item.captions else 'none'}; "
                 f"description: {len(item.description)} characters; tags: {', '.join(item.tags) or '-'}")
+            if config.playlists_on:
+                people = playlists.people_in(playlists.parse_people(config.playlist_people), item.title, item.description)
+                log(f"   playlists: {', '.join(p.name for p in people) or 'none (no known person found)'}")
         log(f"Dry run: nothing was uploaded ({len(items)} video(s) waiting).")
         return 0
     if yt is None:
@@ -274,6 +335,8 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
     def remember(moment: datetime) -> None:
         pass  # saved per kind (short or long) in uploaded() below
 
+    lists = _playlists(config, yt, log)
+
     def uploaded(item: youtube.Item, video_id: str) -> None:
         if item.publish_at:
             name = "last_long_slot" if is_long(item.video) else "last_slot"
@@ -282,6 +345,17 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
                 state.set(name, item.publish_at.isoformat())
         if item.key:
             _record(state, item.key, video_id)
+        if lists:
+            for name in lists.add(video_id, item.title, item.description):
+                log(f"   Added to the playlist '{name}'.")
+        if config.instagram_on and not is_long(item.video):
+            try:
+                instagram_queue.enqueue(_ig_queue(config), item.key or f"upload/{item.video.name}", item.video,
+                                        item.title, item.description, item.publish_at, video_id, item.thumbnail)
+                when = f"{item.publish_at:%d/%m %H:%M}" if item.publish_at else "on the next Instagram run"
+                log(f"   Instagram: queued, goes out {when}.")
+            except OSError as error:
+                log(f"   Instagram: could not keep a copy ({error}).")
         if item.key.startswith("supoclip/"):
             supoclip.remove_cached(item.video)
 
@@ -524,10 +598,219 @@ def cmd_captions(config: Config, log, video_id: str | None) -> int:
     return 0
 
 
+# -- playlists --------------------------------------------------------------------------
+def _playlists(config: Config, yt, log) -> "playlists.Playlists | None":
+    if not config.playlists_on or yt is None:
+        return None
+    return playlists.Playlists(yt, playlists.parse_people(config.playlist_people), config.playlist_title,
+                               config.playlist_privacy, log)
+
+
+def cmd_playlists(config: Config, log) -> int:
+    """Puts the videos already on the channel in their thinker's playlist."""
+    secret = _client_secret(config, log)
+    if not secret:
+        return 1
+    yt = youtube.YouTube(secret, _token_file(config))
+    lists = _playlists(config, yt, log)
+    if not lists:
+        log("Playlists are off (PLAYLISTS=false in .env).")
+        return 0
+    try:
+        videos = yt.channel_videos()
+        info = yt.videos_info([v["id"] for v in videos])
+    except youtube.YouTubeError as error:
+        log(f"YouTube problem: {error}")
+        return 1
+    added = 0
+    for video in videos:
+        details = info.get(video["id"], {})
+        names = lists.add(video["id"], details.get("title") or video["title"], details.get("description", ""))
+        for name in names:
+            log(f"'{video['title']}' -> playlist '{name}'")
+        added += len(names)
+    log(f"{added} video(s) added to playlists ({len(videos)} on the channel).")
+    return 0
+
+
+# -- Instagram --------------------------------------------------------------------------
+def _ig_queue(config: Config) -> Path:
+    return config.data_dir / "instagram"
+
+
+def _yt2insta_db(config: Config) -> Path | None:
+    """yt2insta's list of Reels it posted (next to this folder), so nothing is posted twice."""
+    path = Path(config.yt2insta_db) if config.yt2insta_db else config.root.parent / "yt2insta" / "data" / "yt2insta.db"
+    return path if path.exists() else None
+
+
+def _instagram(config: Config, log) -> Instagram | None:
+    """Connects to Instagram; saves the Page token / account id to .env when found, renews IG tokens weekly."""
+    if not config.instagram_on:
+        log("Instagram is off: put IG_ACCESS_TOKEN (and IG_USER_ID) in .env.")
+        return None
+    ig = Instagram(config.ig_access_token, config.ig_user_id)
+    try:
+        account = ig.account()
+    except InstagramError as error:
+        log(f"Instagram problem: {error}")
+        return None
+    if config.env_path and ig.page_token_found:
+        update_env_file(config.env_path, "IG_ACCESS_TOKEN", ig.token)
+    if config.env_path and not config.ig_user_id:
+        update_env_file(config.env_path, "IG_USER_ID", account.user_id)
+    if not ig.facebook:
+        state = State(config.data_dir / "state.json")
+        last = state.get("ig_token_refreshed_at")
+        if not last or datetime.now().astimezone() - datetime.fromisoformat(last) >= instagram_queue.TOKEN_REFRESH_EVERY:
+            try:
+                token, expires_in = ig.refresh_token()
+                if config.env_path:
+                    update_env_file(config.env_path, "IG_ACCESS_TOKEN", token)
+                state.set("ig_token_refreshed_at", datetime.now().astimezone().isoformat())
+                log(f"Instagram token renewed (valid for {expires_in // 86400} more days).")
+            except InstagramError as error:
+                log(f"Note: could not renew the Instagram token now ({error}). Will try again later.")
+    log(f"Instagram OK: @{account.username}" + (f" (Page '{account.page_name}')" if account.page_name else ""))
+    return ig
+
+
+def cmd_instagram_check(config: Config, log) -> int:
+    ig = _instagram(config, log)
+    if not ig:
+        return 1
+    try:
+        quota = ig.publishing_quota()
+        log(f"   Posts in the last 24 h: {quota.get('quota_usage', '?')} of "
+            f"{(quota.get('config') or {}).get('quota_total', 50)}.")
+    except InstagramError:
+        pass
+    queued = instagram_queue.waiting(_ig_queue(config))
+    log(f"   Reels waiting: {len(queued)}")
+    for _, data in queued[:10]:
+        when = datetime.fromisoformat(data["publish_at"]).strftime("%d/%m %H:%M") if data.get("publish_at") else "now"
+        extra = f" (failed {data['attempts']}x: {data.get('last_error', '')[:120]})" if data.get("attempts") else ""
+        log(f"   {when}  {data.get('title')}{extra}")
+    return 0
+
+
+def cmd_instagram_post(config: Config, log) -> int:
+    queue = _ig_queue(config)
+    now = datetime.now().astimezone()
+    if not instagram_queue.due(queue, now):
+        return 0  # nothing due: stay quiet (this runs every 15 minutes)
+    with instagram_queue.Lock(queue / ".lock") as free:
+        if not free:
+            log("Instagram: another run is still posting. Skipped.")
+            return 0
+        ig = _instagram(config, log)
+        if not ig:
+            return 1
+        state = State(config.data_dir / "state.json")
+
+        def posted(key: str, media_id: str) -> None:
+            done = dict(state.values.get("instagram_posted", {}))
+            done[key] = media_id
+            state.set("instagram_posted", done)
+
+        poster = instagram_queue.Poster(ig, config.ig_hosting, config.data_dir / "bin", log,
+                                        config.ig_share_to_feed, config.ig_caption_as_comment, config.ig_plain_mentions)
+        already = instagram_queue.posted_index(ig, _yt2insta_db(config), log)
+        instagram_queue.post_due(poster, queue, now, log, posted, already)
+    return 0
+
+
+def cmd_instagram_queue_existing(config: Config, log) -> int:
+    """Shorts uploaded to YouTube before Instagram was set up, still scheduled for later: downloads them
+    again from SupoClip and queues them for their YouTube time."""
+    if not config.instagram_on:
+        log("Put IG_ACCESS_TOKEN in .env first.")
+        return 1
+    secret = _client_secret(config, log)
+    if not secret or not config.supoclip_url:
+        log("Needs the YouTube sign-in and SUPOCLIP_URL.")
+        return 1
+    yt = youtube.YouTube(secret, _token_file(config))
+    sc = supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key)
+    state = State(config.data_dir / "state.json")
+    queue = _ig_queue(config)
+    posted = state.values.get("instagram_posted", {})
+    queued = {data.get("key") for _, data in instagram_queue.waiting(queue)}
+    todo = {key: vid for key, vid in state.values.get("supoclip_uploaded", {}).items()
+            if vid and ":" not in vid and key not in posted and key not in queued}
+    if not todo:
+        log("No Shorts to queue.")
+        return 0
+    info = yt.videos_info(list(todo.values()))
+    now = datetime.now().astimezone()
+    count = 0
+    for key, vid in todo.items():
+        video = info.get(vid)
+        if not video:
+            log(f"https://youtu.be/{vid}: YouTube does not return this video (deleted, or removed by YouTube?). "
+                "Skipped. Open the link in YouTube Studio to see what happened to it.")
+            continue
+        publish = video.get("publishAt")
+        when = datetime.fromisoformat(publish.replace("Z", "+00:00")).astimezone() if publish else None
+        if not when or when <= now:
+            log(f"'{video['title']}' is already public on YouTube. Not queued (post it by hand if you want).")
+            continue
+        _, task_id, clip_id = key.split("/", 2)
+        folder = config.data_dir / "supoclip" / task_id
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / f"ig_{clip_id[:8]}.mp4"
+        cover = folder / f"ig_{clip_id[:8]}.jpg"
+        try:
+            sc.download(f"/tasks/{task_id}/clips/{clip_id}/file", file)
+            try:
+                sc.download(f"/tasks/{task_id}/clips/{clip_id}/thumbnail", cover)
+            except supoclip.SupoClipError:
+                cover = None
+        except supoclip.SupoClipError as error:
+            log(f"'{video['title']}': {error}")
+            continue
+        instagram_queue.enqueue(queue, key, file, video["title"], video.get("description", ""), when, vid, cover)
+        supoclip.remove_cached(file)
+        log(f"Queued for Instagram {when:%d/%m %H:%M}: '{video['title']}'")
+        count += 1
+    log(f"{count} Short(s) queued for Instagram.")
+    return 0
+
+
+TASK_NAME = "All-Around Uploader - Instagram"
+
+
+def cmd_instagram_schedule(config: Config, log) -> int:
+    """Creates (or replaces) the Windows task that runs instagram-post every 15 minutes, hidden."""
+    import subprocess
+
+    runner = config.root / "instagram-auto.vbs"
+    bat = config.root / "instagram-auto.bat"
+    if not bat.exists():
+        log(f"Missing {bat.name}.")
+        return 1
+    runner.write_text(f'CreateObject("WScript.Shell").Run """{bat}""", 0, False\r\n', encoding="utf-8")
+    command = ["schtasks", "/Create", "/F", "/SC", "MINUTE", "/MO", "15", "/TN", TASK_NAME,
+               "/TR", f'wscript.exe "{runner}"']
+    try:
+        result = subprocess.run(command, capture_output=True, text=True)
+    except FileNotFoundError:
+        log("This only works on Windows (schtasks was not found).")
+        return 1
+    if result.returncode != 0:
+        log(f"Could not create the task: {result.stderr or result.stdout}")
+        return 1
+    log(f"Windows task '{TASK_NAME}' created: every 15 minutes it posts the Reels whose time has come "
+        "(only while you are signed in to Windows). To remove it: instagram-unschedule.bat.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yt-uploader", description="Uploads videos to your YouTube channel.")
     parser.add_argument("command", nargs="?", default="upload", choices=["login", "check", "upload", "skip-existing",
-                                 "tiktok-login", "tiktok-check", "tiktok-upload", "captions"])
+                                 "tiktok-login", "tiktok-check", "tiktok-upload", "captions",
+                                 "instagram-check", "instagram-post", "instagram-queue-existing",
+                                 "instagram-schedule", "playlists"])
     parser.add_argument("path", nargs="?", help="video file or folder (for 'upload'), or a YouTube video id (for 'captions')")
     parser.add_argument("--dry-run", action="store_true", help="only for 'upload': show what would happen")
     parser.add_argument("--env", default=str(ROOT / ".env"), help="settings file")
@@ -545,6 +828,16 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_tiktok_check(config, log)
     if args.command == "tiktok-upload":
         return cmd_tiktok_upload(config, log, args.dry_run)
+    if args.command == "playlists":
+        return cmd_playlists(config, log)
+    if args.command == "instagram-check":
+        return cmd_instagram_check(config, log)
+    if args.command == "instagram-post":
+        return cmd_instagram_post(config, log)
+    if args.command == "instagram-queue-existing":
+        return cmd_instagram_queue_existing(config, log)
+    if args.command == "instagram-schedule":
+        return cmd_instagram_schedule(config, log)
     if args.command == "captions":
         return cmd_captions(config, log, args.path)
     if args.command == "skip-existing":

@@ -108,6 +108,7 @@ class FakeGoogle:
             self.received += request.content
             total = int(request.headers["Content-Range"].split("/")[1])
             if len(self.received) >= total:
+                self.uploaded = True
                 return httpx.Response(200, json={"id": "VID123"})
             return httpx.Response(308, headers={"Range": f"bytes=0-{len(self.received) - 1}"})
         if "/upload/youtube/v3/captions" in url:
@@ -122,6 +123,19 @@ class FakeGoogle:
         if "/youtube/v3/channels" in url:
             return httpx.Response(200, json={"items": [{"id": "UCx", "snippet": {"title": "Filosofia"},
                                                         "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}]})
+        if "/youtube/v3/playlists" in url:
+            self.playlists = getattr(self, "playlists", [{"id": "PLc", "snippet": {"title": "Cortes do Cortella"}}])
+            if request.method == "POST":
+                body = json.loads(request.content)
+                self.playlists.append({"id": f"PL{len(self.playlists)}", "snippet": body["snippet"]})
+                return httpx.Response(200, json={"id": self.playlists[-1]["id"]})
+            return httpx.Response(200, json={"items": self.playlists})
+        if "/youtube/v3/playlistItems" in url and request.method == "POST":
+            body = json.loads(request.content)["snippet"]
+            self.added = getattr(self, "added", []) + [(body["playlistId"], body["resourceId"]["videoId"])]
+            return httpx.Response(200, json={"id": "PI"})
+        if "/youtube/v3/playlistItems" in url and request.url.params.get("part") == "contentDetails":
+            return httpx.Response(200, json={"items": [{"contentDetails": {"videoId": "ALREADY"}}]})
         if "/youtube/v3/playlistItems" in url:
             posted = getattr(self, "posted", [])
             return httpx.Response(200, json={"items": [
@@ -135,8 +149,10 @@ class FakeGoogle:
             return httpx.Response(200, json={"items": [{"id": vid, "snippet": snippets[vid]}] if vid in snippets else []})
         if "/youtube/v3/videos" in url and "upload" not in url:
             posted = getattr(self, "posted", [])
-            return httpx.Response(200, json={"items": [
-                {"id": f"OLD{i}", "contentDetails": {"duration": d}} for i, (_, d) in enumerate(posted)]})
+            items = [{"id": f"OLD{i}", "contentDetails": {"duration": d}} for i, (_, d) in enumerate(posted)]
+            if getattr(self, "uploaded", False):  # the video uploaded in this test exists on the channel
+                items.append({"id": "VID123", "snippet": {"title": "x"}, "status": {}})
+            return httpx.Response(200, json={"items": items})
         return httpx.Response(404)
 
 
@@ -381,8 +397,10 @@ def test_channel_index_matching():
     ])
     assert index.find("A dor de PERDER um carro especial") == "A"
     assert index.find("Mario Sergio Cortella: O PERIGO de confundir informação com CONHECIMENTO") == "B"
-    assert index.find("Cortella fala do perigo da informação", 714.4) == "B"  # renamed, but same length
+    assert index.find("Mario Sergio Cortella: O PERIGO de confundir informação com CONHECIMENTO") is None  # B taken
+    index.claimed.clear()
     assert index.find("Cortella fala do perigo da informação", 300) is None  # renamed and other length
+    assert index.find("Cortella fala do perigo da informação", 714.4) == "B"  # renamed, but same length
     assert index.find("Um título diferente sobre Sêneca e a morte", 59) == "C"  # similar + same length
     assert index.find("Nada a ver com nada") is None
 
@@ -407,14 +425,14 @@ def test_cli_skips_videos_already_on_channel(tmp_path: Path, monkeypatch, capsys
     monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
     assert main(["check", "--env", str(env)]) == 0
     out = capsys.readouterr().out
-    assert "0 to upload; 2 already on the channel" in out  # both LongCut cuts share the same title here
-    assert "1 to upload; 1 already on the channel" in out
+    # both LongCut cuts share the same title here, but one channel video stands for one cut only
+    assert out.count("1 to upload; 1 already on the channel") == 2
     assert main(["upload", "--env", str(env)]) == 0
     out = capsys.readouterr().out
     assert "already on the channel" in out
     assert not any(p.endswith("/tasks/t1/clips/c1/file") for p in supo.calls)  # posted clip never downloaded
     metas = [json.loads(r.content) for r in google.requests if "/upload/youtube/v3/videos" in str(r.url)]
-    assert [m["snippet"]["title"] for m in metas] == ["SEGUNDO clipe fala de MEDO."]
+    assert "SEGUNDO clipe fala de MEDO." in [m["snippet"]["title"] for m in metas] and len(metas) == 2
     state = json.loads((tmp_path / "data" / "state.json").read_text())
     assert state["supoclip_uploaded"]["supoclip/t1/c1"] == "on-channel:OLD1"
     assert state["longcut_uploaded"]["job1/out/mario/cut_01.mp4"] == "on-channel:OLD0"
@@ -695,3 +713,176 @@ def test_captions_command_lists_and_resends(tmp_path: Path, monkeypatch, capsys)
     assert "Sent cut_02.srt again" in out
     assert b'"videoId": "VNONE"' in fake.caption_body
     assert "OLD" not in out
+
+
+from ytuploader import instagram_queue
+
+
+class FakeInstagram:
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.reels = []
+        self.uploads_directly = True
+        self.last_publish_issue = ""
+        self.comments = []
+
+    def upload_reel(self, path, caption, share, cover_url):
+        if self.fail:
+            raise instagram_queue.InstagramError("boom")
+        self.reels.append((Path(path).read_bytes(), caption, cover_url))
+        return "C1"
+
+    def wait_until_ready(self, container, log=None):
+        pass
+
+    def create_reel(self, *a):
+        raise instagram_queue.InstagramError("no tunnel in tests")
+
+    def publish(self, container):
+        return f"M{len(self.reels)}"
+
+    def media_info(self, media_id):
+        return {"permalink": f"https://instagram.com/reel/{media_id}", "caption": "x"}
+
+
+def test_instagram_queue_posts_only_due_reels(tmp_path: Path, monkeypatch):
+    import contextlib
+    monkeypatch.setattr(instagram_queue.hosting, "public_urls",
+                        lambda files, *a, **k: contextlib.nullcontext([f"https://tmp/{Path(f).name}" for f in files]))
+    queue = tmp_path / "instagram"
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    cover = tmp_path / "v.jpg"
+    cover.write_bytes(b"img")
+    now = datetime(2026, 12, 8, 12, 0).astimezone()
+    instagram_queue.enqueue(queue, "supoclip/t/a", video, "A DOR de perder", "Desc @azphilosophyofc #x",
+                            now - timedelta(minutes=5), "YT1", cover)
+    instagram_queue.enqueue(queue, "supoclip/t/b", video, "Depois", "", now + timedelta(hours=3), "YT2")
+    video.unlink()  # the original is deleted after the YouTube upload; the queue keeps its copy
+    ig = FakeInstagram()
+    poster = instagram_queue.Poster(ig, "cloudflared", tmp_path / "bin", log=lambda m: None)
+    posted = {}
+    assert instagram_queue.post_due(poster, queue, now, lambda m: None, posted.__setitem__) == 1
+    assert posted == {"supoclip/t/a": "M1"}
+    data, caption, cover_url = ig.reels[0]
+    assert data == b"video" and caption.startswith("A DOR de perder\n\nDesc @⁠azphilosophyofc")
+    assert cover_url == "https://tmp/cover.jpg"
+    assert [d["key"] for _, d in instagram_queue.waiting(queue)] == ["supoclip/t/b"]
+
+
+def test_instagram_failures_are_counted(tmp_path: Path, monkeypatch):
+    import contextlib
+    monkeypatch.setattr(instagram_queue.hosting, "public_urls",
+                        lambda files, *a, **k: contextlib.nullcontext([f"https://tmp/{Path(f).name}" for f in files]))
+    queue = tmp_path / "instagram"
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    now = datetime(2026, 12, 8, 12, 0).astimezone()
+    instagram_queue.enqueue(queue, "k", video, "T", "", None)
+    poster = instagram_queue.Poster(FakeInstagram(fail=True), "cloudflared", tmp_path, log=lambda m: None)
+    for _ in range(instagram_queue.MAX_ATTEMPTS + 1):
+        instagram_queue.post_due(poster, queue, now, lambda m: None, lambda k, m: None)
+    (_, data), = instagram_queue.waiting(queue)
+    assert data["attempts"] == instagram_queue.MAX_ATTEMPTS and "no tunnel" in data["last_error"]
+    assert instagram_queue.due(queue, now) == []
+
+
+def test_upload_queues_shorts_for_instagram(tmp_path: Path, monkeypatch, capsys):
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    up = tmp_path / "up"
+    up.mkdir()
+    (up / "a.mp4").write_bytes(b"video")
+    (up / "a.txt").write_text("Um titulo\nDesc")
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={up}\nDATA_DIR={tmp_path / 'data'}\nIG_ACCESS_TOKEN=EAAx\nSKIP_ALREADY_POSTED=false\n"
+                   f"PUBLISH_TIMES=07:00\nCAPS_WORDS=0\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    fake = FakeGoogle()
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(fake)))
+    assert main(["upload", "--env", str(env)]) == 0
+    (folder, data), = instagram_queue.waiting(tmp_path / "data" / "instagram")
+    assert data["title"] == "Um titulo" and data["youtube_id"] == "VID123" and data["publish_at"]
+    assert (folder / "video.mp4").read_bytes() == b"video"
+    assert "Instagram: queued" in capsys.readouterr().out
+
+
+def test_instagram_skips_reels_already_posted(tmp_path: Path, monkeypatch):
+    import contextlib
+    import sqlite3
+    monkeypatch.setattr(instagram_queue.hosting, "public_urls",
+                        lambda files, *a, **k: contextlib.nullcontext([f"https://tmp/{Path(f).name}" for f in files]))
+    db_path = tmp_path / "yt2insta.db"
+    db = sqlite3.connect(db_path)
+    db.execute("CREATE TABLE videos (video_id TEXT, title TEXT, status TEXT, permalink TEXT)")
+    db.execute("INSERT INTO videos VALUES ('YTOLD', 'Outro titulo', 'posted', 'https://ig/1')")
+    db.commit()
+    db.close()
+    ig = FakeInstagram()
+    ig.recent_media = lambda limit=100: [{"caption": "A DOR de PERDER um carro especial\n\nDesc", "permalink": "https://ig/2"}]
+    queue = tmp_path / "q"
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"v")
+    now = datetime(2026, 12, 8, 12, 0).astimezone()
+    instagram_queue.enqueue(queue, "a", video, "A dor de perder um carro especial", "", None, "YTNEW")
+    instagram_queue.enqueue(queue, "b", video, "Titulo novo", "", None, "YTOLD")
+    instagram_queue.enqueue(queue, "c", video, "Titulo inedito sobre filosofia", "", None, "YT3")
+    index = instagram_queue.posted_index(ig, db_path, log=lambda m: None)
+    marks = {}
+    poster = instagram_queue.Poster(ig, "cloudflared", tmp_path, log=lambda m: None)
+    assert instagram_queue.post_due(poster, queue, now, lambda m: None, marks.__setitem__, index) == 1
+    assert marks["a"] == "already:https://ig/2" and marks["b"] == "already:https://ig/1" and marks["c"] == "M1"
+    assert instagram_queue.waiting(queue) == []
+
+
+def test_playlists_per_person(tmp_path: Path):
+    from ytuploader import playlists
+    secret = write_client(tmp_path)
+    token = tmp_path / "data" / "youtube_token.json"
+    write_token(token)
+    fake = FakeGoogle()
+    yt = ytupload.YouTube(secret, token, client=httpx.Client(transport=httpx.MockTransport(fake)))
+    people = playlists.parse_people("")
+    assert [p.name for p in playlists.people_in(people, "O PERIGO", "Entrevista de Mario Sergio Cortella ao Flow")] == \
+        ["Mario Sergio Cortella"]
+    assert playlists.people_in(people, "Respondendo sobre a vida") == []  # 'Pondé' only as a whole word
+    logs = []
+    lists = playlists.Playlists(yt, people, "Cortes de {person}", log=logs.append)
+    assert lists.add("V1", "Cortella: a DOR", "") == ["Cortes do Cortella"]  # existing playlist reused
+    assert lists.add("V2", "A FELICIDADE", "O professor Clóvis de Barros Filho explica") == ["Cortes de Clóvis de Barros Filho"]
+    assert lists.add("ALREADY", "Cortella fala", "") == []  # already in the playlist
+    assert fake.added == [("PLc", "V1"), ("PL1", "V2")]
+    assert any("New playlist" in line for line in logs)
+
+
+def test_deleted_videos_go_back_and_schedule_follows_channel(tmp_path: Path, monkeypatch, capsys):
+    jobs = tmp_path / "jobs"
+    make_longcut(jobs)
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    (tmp_path / "data" / "state.json").write_text(json.dumps({
+        "longcut_uploaded": {"job1/out/mario/cut_01.mp4": "GONE", "job1/out/mario/cut_02.mp4": "OLD0"},
+        "last_long_slot": "2030-01-20T20:00:00-03:00"}))
+    env = tmp_path / ".env"
+    env.write_text(f"UPLOAD_FOLDER={tmp_path / 'up'}\nDATA_DIR={tmp_path / 'data'}\nLONGCUT_FOLDER={jobs}\n"
+                   f"LONG_PUBLISH_TIME=12:00\nLONG_EVERY_DAYS=3\nPLAYLISTS=false\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    fake = FakeGoogle()
+    fake.posted = [("Um video qualquer de outro assunto", "PT10M")]  # OLD0 is on the channel, GONE is not
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(fake)))
+    assert main(["upload", "--dry-run", "--env", str(env)]) == 0
+    out = capsys.readouterr().out
+    assert "https://youtu.be/GONE is no longer on the channel" in out
+    assert "job1/out/mario/cut_01.mp4" in out and "job1/out/mario/cut_02.mp4\n" not in out
+    assert "2030" not in out  # the old remembered slot is not used: nothing is scheduled on the channel
+
+
+def test_channel_video_counts_for_one_cut_only():
+    index = ytupload.ChannelIndex([{"id": "A", "title": "Por que o amor vale mais que a vida", "seconds": 40}])
+    assert index.find("Por que o AMOR vale mais que a vida", 40) == "A"
+    assert index.find("Qual valor vale mais na vida", 40) is None  # A is taken; and too different anyway
+    index2 = ytupload.ChannelIndex([{"id": "B", "title": "Por que nao existe carro forte em enterros", "seconds": 50}])
+    index2.claim("B")  # already remembered for the clip it really is
+    assert index2.find("Por que o carro tem tanto poder?", 50) is None

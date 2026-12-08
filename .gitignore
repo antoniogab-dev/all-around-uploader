@@ -9,3 +9,6 @@ __pycache__/
 # Google OAuth files (never commit)
 client_secret*.json
 youtube_token.json
+
+# made by instagram-schedule (has your local path)
+instagram-auto.vbs

@@ -65,7 +65,23 @@ class Config:
     tiktok_privacy: str = "PUBLIC_TO_EVERYONE"
     supoclip_url: str = ""
     supoclip_api_key: str = ""
+    ig_access_token: str = ""
+    ig_user_id: str = ""
+    ig_hosting: str = "cloudflared"
+    ig_share_to_feed: bool = True
+    ig_caption_as_comment: bool = True
+    ig_plain_mentions: bool = True
+    yt2insta_db: str = ""
+    playlists_on: bool = True
+    playlist_people: str = ""
+    playlist_title: str = "Cortes de {person}"
+    playlist_privacy: str = "public"
+    env_path: Path | None = None
     data_dir: Path = field(default_factory=lambda: Path("data"))
+
+    @property
+    def instagram_on(self) -> bool:
+        return bool(self.ig_access_token)
 
     @classmethod
     def load(cls, env_path: Path) -> "Config":
@@ -98,5 +114,29 @@ class Config:
             tiktok_privacy=get("TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE").strip().upper(),
             supoclip_url=get("SUPOCLIP_URL").strip(),
             supoclip_api_key=get("SUPOCLIP_API_KEY").strip(),
+            ig_access_token=get("IG_ACCESS_TOKEN").strip(),
+            ig_user_id=get("IG_USER_ID").strip(),
+            ig_hosting=get("IG_HOSTING", "cloudflared").strip().lower(),
+            ig_share_to_feed=_bool(get("IG_SHARE_TO_FEED"), True),
+            ig_caption_as_comment=_bool(get("IG_CAPTION_AS_COMMENT"), True),
+            ig_plain_mentions=_bool(get("IG_PLAIN_MENTIONS"), True),
+            yt2insta_db=get("YT2INSTA_DB").strip(),
+            playlists_on=_bool(get("PLAYLISTS"), True),
+            playlist_people=get("PLAYLIST_PEOPLE"),
+            playlist_title=get("PLAYLIST_TITLE", "Cortes de {person}").strip(),
+            playlist_privacy=get("PLAYLIST_PRIVACY", "public").strip().lower(),
+            env_path=env_path,
             data_dir=Path(get("DATA_DIR") or str(root / "data")),
         )
+
+
+def update_env_file(path: Path, key: str, value: str) -> None:
+    """Sets one key in the .env file, keeping every other line as it was."""
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.exists() else []
+    for i, raw in enumerate(lines):
+        if raw.strip().startswith(f"{key}="):
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
