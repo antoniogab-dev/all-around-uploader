@@ -11,6 +11,23 @@
 <p>By using All-Around Uploader, you agree to be bound by the <a href="https://www.youtube.com/t/terms">YouTube Terms of Service</a> (https://www.youtube.com/t/terms).</p>
 <p>Your YouTube data is also handled under the <a href="https://policies.google.com/privacy">Google Privacy Policy</a> (https://policies.google.com/privacy).</p>
 </div>
+<h2>Google user data: what is accessed and why</h2>
+<p>All-Around Uploader asks for these Google OAuth permissions. Each one is used only for the purpose shown.</p>
+<div class="box">
+<p><strong><code>https://www.googleapis.com/auth/youtube.upload</code></strong><br>Data: the videos, titles, descriptions, tags and thumbnails you choose on your computer.<br>Use: to upload them to your own YouTube channel and schedule when they go public.</p>
+<p><strong><code>https://www.googleapis.com/auth/youtube.readonly</code></strong><br>Data: your channel's name and id, and the titles, lengths and publish times of your own uploaded videos.<br>Use: to show which channel is connected and to avoid uploading the same video twice.</p>
+<p><strong><code>https://www.googleapis.com/auth/youtube.force-ssl</code></strong><br>Data: the subtitle tracks, language and playlists of your own videos.<br>Use: to add your subtitle files to the videos you upload, set their language, and add them to your own playlists.</p>
+</div>
+<p>The app does not access your Gmail, Drive, contacts or any other Google data, and it never reads, changes or deletes videos it did not upload, except to add them to your own playlists when you ask it to.</p>
+<h2>Storage, retention and deletion of Google user data</h2>
+<ul>
+<li><strong>Where:</strong> only on your own computer, in the app's <code>data</code> folder: the Google sign-in token (<code>youtube_token.json</code>) and a small list of the video ids the app uploaded (<code>state.json</code>). The developer has no server and never receives this data.</li>
+<li><strong>How long:</strong> until you delete it. The token stops working as soon as you revoke the app's access.</li>
+<li><strong>How to delete:</strong> delete the <code>data</code> folder (or the whole app folder), and revoke access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a> or <a href="https://security.google.com/settings/security/permissions">security.google.com/settings/security/permissions</a>. Nothing remains anywhere else.</li>
+<li><strong>Sharing:</strong> Google user data is not shared, sold or transferred to anyone. It is not used for advertising, profiling, analytics or to train any AI model. No human reads it.</li>
+</ul>
+<h2>Google API Services User Data Policy</h2>
+<p>All-Around Uploader's use and transfer of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
 <h2>What the app uses</h2>
 <ul>
 <li><strong>Sign-in tokens.</strong> After you sign in to YouTube (Google), TikTok and Instagram (Meta), the app keeps the access and refresh tokens in files on your own computer, so it can post for you. They are never sent anywhere except back to Google, TikTok or Meta.</li>
