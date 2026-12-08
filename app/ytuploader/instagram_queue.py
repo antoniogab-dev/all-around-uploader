@@ -113,6 +113,10 @@ class Poster:
         cover = folder / "cover.jpg"
         covers = [cover] if cover.exists() else []
         caption = self.caption(data)
+        if data.get("container") and self.ig.container_status(data["container"]) == "PUBLISHED":
+            # an earlier try did publish it (the answer was lost): never post it twice
+            self.log("   An earlier try already published this Reel. Not posted again.")
+            return f"already:{data['container']}", ""
         container = None
         if self.ig.uploads_directly:
             try:
@@ -126,6 +130,8 @@ class Poster:
             with hosting.public_urls([video, *covers], self.hosting, self.bin_dir, self.log) as urls:
                 container = self.ig.create_reel(urls[0], caption, self.share_to_feed, urls[1] if len(urls) > 1 else "")
                 self.ig.wait_until_ready(container, log=self.log)
+        data["container"] = container  # remembered before publishing, so a retry can tell it went out
+        (folder / "item.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         media_id = self.ig.publish(container)
         posted = self.ig.media_info(media_id)
         issue = getattr(self.ig, "last_publish_issue", "")
@@ -160,7 +166,14 @@ def posted_index(ig: Instagram, yt2insta_db: Path | None, log: Log = print) -> P
     captions: list[tuple[str, str]] = []
     try:
         for media in ig.recent_media(limit=100):
-            captions.append((media.get("caption") or "", media.get("permalink") or media.get("id", "")))
+            caption = media.get("caption") or ""
+            if not caption.strip() and media.get("id"):
+                # Instagram dropped the caption: the program posted it as the first comment
+                try:
+                    caption = ig.first_comment(media["id"])
+                except InstagramError:
+                    caption = ""
+            captions.append((caption, media.get("permalink") or media.get("id", "")))
     except InstagramError as error:
         log(f"Note: could not read your recent Instagram posts ({error}).")
     ids: dict[str, str] = {}
@@ -179,10 +192,14 @@ def posted_index(ig: Instagram, yt2insta_db: Path | None, log: Log = print) -> P
 
 
 def post_due(poster: Poster, queue_dir: Path, now: datetime, log: Log,
-             on_posted: Callable[[str, str], None], already: PostedIndex | None = None) -> int:
-    """Posts every Reel whose time has come, except the ones already on Instagram. Returns how many."""
+             on_posted: Callable[[str, str], None], already: PostedIndex | None = None,
+             public: Callable[[str], bool] | None = None) -> int:
+    """Posts every Reel whose time has come and whose YouTube video is really public (when `public`
+    is given), except the ones already on Instagram. Returns how many."""
     posted = 0
     for folder, data in due(queue_dir, now):
+        if public and data.get("youtube_id") and not public(data["youtube_id"]):
+            continue  # still private on YouTube: waits until it is released there
         log(f"Instagram: '{data.get('title')}'" + (f" (YouTube https://youtu.be/{data['youtube_id']})"
                                                    if data.get("youtube_id") else ""))
         found = already.find(data) if already else None
@@ -206,6 +223,8 @@ def post_due(poster: Poster, queue_dir: Path, now: datetime, log: Log,
             continue
         on_posted(data["key"], media_id)
         shutil.rmtree(folder, ignore_errors=True)
+        if media_id.startswith("already:"):
+            continue
         log(f"   Posted on Instagram: {link or media_id}")
         posted += 1
     return posted

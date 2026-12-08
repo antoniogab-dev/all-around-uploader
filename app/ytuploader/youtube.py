@@ -254,13 +254,15 @@ class YouTube:
                 break
         seconds: dict[str, float] = {}
         publish: dict[str, str] = {}
+        privacy: dict[str, str] = {}
         for start in range(0, len(ids), 50):
             page = self._api("videos", part="contentDetails,status", id=",".join(ids[start:start + 50]))
             for entry in page.get("items") or []:
                 seconds[entry["id"]] = iso_seconds((entry.get("contentDetails") or {}).get("duration", ""))
                 publish[entry["id"]] = (entry.get("status") or {}).get("publishAt", "")
-        return [{"id": i, "title": titles[i], "seconds": seconds.get(i), "publish_at": publish.get(i, "")}
-                for i in ids]
+                privacy[entry["id"]] = (entry.get("status") or {}).get("privacyStatus", "")
+        return [{"id": i, "title": titles[i], "seconds": seconds.get(i), "publish_at": publish.get(i, ""),
+                 "privacy": privacy.get(i, "")} for i in ids]
 
     def upload(self, video: Path, body: dict, log: Log = print) -> str:
         """Resumable upload. Returns the new video id."""

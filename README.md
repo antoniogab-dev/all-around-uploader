@@ -90,7 +90,7 @@ Settings are in `.env` (created the first time from `config.example.env`). With 
 
 ## Instagram
 
-Every Short sent to YouTube also goes to Instagram as a Reel, **at the same time it goes public on YouTube** (long LongCut videos don't). Instagram's API cannot schedule posts, so the program keeps a copy of each Short in `data\instagram` and posts it when its time comes. The caption is the title (with the words in capitals) and the description.
+Every Short also goes to Instagram as a Reel **as soon as it is public on YouTube** (long LongCut videos don't): when its scheduled time comes, or when you release it by hand in YouTube Studio. A Short still private on YouTube waits. Shorts released by hand that are not in the queue are taken again from SupoClip (it must be running). Nothing already on Instagram (your last 100 Reels, or posted by yt2insta) is posted again. Instagram's API cannot schedule posts, so the program keeps a copy of each Short in `data\instagram` and posts it when its time comes. The caption is the title (with the words in capitals) and the description.
 
 1. Put `IG_ACCESS_TOKEN` (and `IG_USER_ID`) from your Meta app in `.env`. Run **`instagram-check.bat`** to test.
 2. Run **`instagram-schedule.bat`** once. It creates a Windows task that runs every 15 minutes without opening a window and posts the Reels whose time has come. The PC must be on and you signed in to Windows; if it was off, the late Reels go out on the next run. `instagram-unschedule.bat` removes the task.

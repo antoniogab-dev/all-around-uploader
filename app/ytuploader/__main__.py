@@ -685,6 +685,12 @@ def cmd_instagram_check(config: Config, log) -> int:
             f"{(quota.get('config') or {}).get('quota_total', 50)}.")
     except InstagramError:
         pass
+    last_run = _ig_queue(config) / "last-run.txt"
+    if last_run.exists():
+        log(f"   Automatic check last ran at {datetime.fromisoformat(last_run.read_text().strip()):%d/%m %H:%M}"
+            " (it should run every 15 minutes).")
+    else:
+        log("   The automatic check has never run. Run instagram-schedule.bat.")
     queued = instagram_queue.waiting(_ig_queue(config))
     log(f"   Reels waiting: {len(queued)}")
     for _, data in queued[:10]:
@@ -695,28 +701,85 @@ def cmd_instagram_check(config: Config, log) -> int:
 
 
 def cmd_instagram_post(config: Config, log) -> int:
+    """Run every 15 minutes: posts on Instagram each Short that is public on YouTube and not on Instagram yet.
+    Shorts come from the queue (kept when uploaded) or, for Shorts released by hand, again from SupoClip."""
+    if not config.instagram_on:
+        return 0
     queue = _ig_queue(config)
     now = datetime.now().astimezone()
-    if not instagram_queue.due(queue, now):
-        return 0  # nothing due: stay quiet (this runs every 15 minutes)
+    queue.mkdir(parents=True, exist_ok=True)
+    (queue / "last-run.txt").write_text(now.isoformat(), encoding="utf-8")  # shown by instagram-check
     with instagram_queue.Lock(queue / ".lock") as free:
         if not free:
             log("Instagram: another run is still posting. Skipped.")
             return 0
+        state = State(config.data_dir / "state.json")
+        done = state.values.get("instagram_posted", {})
+        secret = youtube.find_client_secret(config.root, config.client_secret)
+        yt = youtube.YouTube(secret, _token_file(config)) if secret and _token_file(config).exists() else None
+        public_ids: set[str] | None = None
+        new_public: list[tuple[str, str]] = []  # (key, video id) public on YouTube, not on Instagram, not queued
+        if yt:
+            try:
+                videos = yt.channel_videos()
+            except youtube.YouTubeError as error:
+                log(f"Instagram: could not read the YouTube channel ({error}).")
+                videos = []
+            public_ids = {v["id"] for v in videos if v.get("privacy") == "public"}
+            shorts = {v["id"] for v in videos if v["id"] in public_ids and (v.get("seconds") or 999) <= 180}
+            queued = {data.get("key") for _, data in instagram_queue.waiting(queue)}
+            for key, value in state.values.get("supoclip_uploaded", {}).items():
+                vid = value.split(":", 1)[1] if value.startswith("on-channel:") else value
+                if vid in shorts and key not in done and key not in queued:
+                    new_public.append((key, vid))
+        ready = [d for _, d in instagram_queue.due(queue, now)
+                 if public_ids is None or not d.get("youtube_id") or d["youtube_id"] in public_ids]
+        if not ready and not new_public:
+            return 0  # nothing to post: stay quiet (this runs every 15 minutes)
         ig = _instagram(config, log)
         if not ig:
             return 1
-        state = State(config.data_dir / "state.json")
+        already = instagram_queue.posted_index(ig, _yt2insta_db(config), log)
 
         def posted(key: str, media_id: str) -> None:
-            done = dict(state.values.get("instagram_posted", {}))
-            done[key] = media_id
-            state.set("instagram_posted", done)
+            marks = dict(state.values.get("instagram_posted", {}))
+            marks[key] = media_id
+            state.set("instagram_posted", marks)
+
+        if new_public and config.supoclip_url:
+            info = yt.videos_info([vid for _, vid in new_public])
+            sc = supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key)
+            for key, vid in new_public:
+                details = info.get(vid, {})
+                data = {"key": key, "title": details.get("title", ""), "youtube_id": vid}
+                found = already.find(data)
+                if found:
+                    posted(key, f"already:{found}")
+                    continue
+                _, task_id, clip_id = key.split("/", 2)
+                folder = config.data_dir / "supoclip" / task_id
+                folder.mkdir(parents=True, exist_ok=True)
+                file, cover = folder / f"ig_{clip_id[:8]}.mp4", folder / f"ig_{clip_id[:8]}.jpg"
+                try:
+                    sc.download(f"/tasks/{task_id}/clips/{clip_id}/file", file)
+                    try:
+                        sc.download(f"/tasks/{task_id}/clips/{clip_id}/thumbnail", cover)
+                    except supoclip.SupoClipError:
+                        cover = None
+                except supoclip.SupoClipError as error:
+                    log(f"Instagram: '{data['title']}' is public on YouTube, but SupoClip did not give the video "
+                        f"({error}). Will try again.")
+                    continue
+                instagram_queue.enqueue(queue, key, file, data["title"], details.get("description", ""), None, vid, cover)
+                supoclip.remove_cached(file)
+                log(f"Instagram: '{data['title']}' was released on YouTube; posting it.")
+        elif new_public:
+            log(f"Instagram: {len(new_public)} Short(s) public on YouTube need SupoClip (SUPOCLIP_URL) to be posted.")
 
         poster = instagram_queue.Poster(ig, config.ig_hosting, config.data_dir / "bin", log,
                                         config.ig_share_to_feed, config.ig_caption_as_comment, config.ig_plain_mentions)
-        already = instagram_queue.posted_index(ig, _yt2insta_db(config), log)
-        instagram_queue.post_due(poster, queue, now, log, posted, already)
+        public = (lambda vid: vid in public_ids) if public_ids is not None else None
+        instagram_queue.post_due(poster, queue, now, log, posted, already, public)
     return 0
 
 

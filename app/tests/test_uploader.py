@@ -149,7 +149,8 @@ class FakeGoogle:
             return httpx.Response(200, json={"items": [{"id": vid, "snippet": snippets[vid]}] if vid in snippets else []})
         if "/youtube/v3/videos" in url and "upload" not in url:
             posted = getattr(self, "posted", [])
-            items = [{"id": f"OLD{i}", "contentDetails": {"duration": d}} for i, (_, d) in enumerate(posted)]
+            items = [{"id": f"OLD{i}", "contentDetails": {"duration": d}, "status": {"privacyStatus": "public"},
+                      "snippet": {"title": t, "description": "Desc"}} for i, (t, d) in enumerate(posted)]
             if getattr(self, "uploaded", False):  # the video uploaded in this test exists on the channel
                 items.append({"id": "VID123", "snippet": {"title": "x"}, "status": {}})
             return httpx.Response(200, json={"items": items})
@@ -744,6 +745,14 @@ class FakeInstagram:
     def media_info(self, media_id):
         return {"permalink": f"https://instagram.com/reel/{media_id}", "caption": "x"}
 
+    published_containers: set = set()
+
+    def container_status(self, container):
+        return "PUBLISHED" if container in self.published_containers else "FINISHED"
+
+    def first_comment(self, media_id):
+        return ""
+
 
 def test_instagram_queue_posts_only_due_reels(tmp_path: Path, monkeypatch):
     import contextlib
@@ -886,3 +895,72 @@ def test_channel_video_counts_for_one_cut_only():
     index2 = ytupload.ChannelIndex([{"id": "B", "title": "Por que nao existe carro forte em enterros", "seconds": 50}])
     index2.claim("B")  # already remembered for the clip it really is
     assert index2.find("Por que o carro tem tanto poder?", 50) is None
+
+
+def test_instagram_posts_shorts_released_on_youtube(tmp_path: Path, monkeypatch, capsys):
+    import contextlib
+    from ytuploader import __main__ as cli
+    write_client(tmp_path)
+    write_token(tmp_path / "data" / "youtube_token.json")
+    (tmp_path / "data" / "state.json").write_text(json.dumps({"supoclip_uploaded": {
+        "supoclip/t1/c1": "on-channel:OLD0", "supoclip/t1/c2": "PRIVATE1"}}))
+    env = tmp_path / ".env"
+    env.write_text(f"DATA_DIR={tmp_path / 'data'}\nIG_ACCESS_TOKEN=EAAx\nIG_USER_ID=1\n"
+                   f"SUPOCLIP_URL=http://127.0.0.1:8000\nSUPOCLIP_API_KEY=KEY\n"
+                   f"CLIENT_SECRET={tmp_path / 'client_secret_123.apps.googleusercontent.com.json'}\n")
+    google, supo = FakeGoogle(), FakeSupoClip()
+    google.posted = [("A dor de PERDER um carro especial", "PT40S")]  # OLD0: public Short on YouTube
+
+    def route(request):
+        return supo(request) if request.url.host == "127.0.0.1" else google(request)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
+    monkeypatch.setattr(instagram_queue.hosting, "public_urls",
+                        lambda files, *a, **k: contextlib.nullcontext([f"https://tmp/{Path(f).name}" for f in files]))
+    ig = FakeInstagram()
+    ig.account = lambda: type("A", (), {"user_id": "1", "username": "me", "page_name": ""})()
+    ig.facebook = True
+    ig.page_token_found = False
+    ig.recent_media = lambda limit=100: []
+    monkeypatch.setattr(cli, "Instagram", lambda *a, **k: ig)
+    assert main(["instagram-post", "--env", str(env)]) == 0
+    assert len(ig.reels) == 1 and ig.reels[0][1].startswith("A dor de PERDER um carro especial")
+    state = json.loads((tmp_path / "data" / "state.json").read_text())
+    assert state["instagram_posted"] == {"supoclip/t1/c1": "M1"}  # c2 is still private on YouTube
+    assert main(["instagram-post", "--env", str(env)]) == 0
+    assert len(ig.reels) == 1  # not posted twice
+
+
+def test_instagram_never_reposts_after_lost_answer(tmp_path: Path, monkeypatch):
+    """Instagram published but the answer was lost: the retry must not post it again."""
+    import contextlib
+    monkeypatch.setattr(instagram_queue.hosting, "public_urls",
+                        lambda files, *a, **k: contextlib.nullcontext([f"https://tmp/{Path(f).name}" for f in files]))
+    queue = tmp_path / "q"
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"v")
+    now = datetime(2026, 12, 8, 12, 0).astimezone()
+    instagram_queue.enqueue(queue, "k", video, "T", "", None)
+    ig = FakeInstagram()
+    ig.published_containers = set()
+
+    def lost(container):
+        ig.published_containers.add(container)
+        raise instagram_queue.InstagramError("timeout")
+    ig.publish = lost
+    poster = instagram_queue.Poster(ig, "cloudflared", tmp_path, log=lambda m: None)
+    marks = {}
+    instagram_queue.post_due(poster, queue, now, lambda m: None, marks.__setitem__)
+    assert marks == {}
+    ig.publish = lambda c: (_ for _ in ()).throw(AssertionError("posted twice"))
+    instagram_queue.post_due(poster, queue, now, lambda m: None, marks.__setitem__)
+    assert marks == {"k": "already:C1"} and instagram_queue.waiting(queue) == []
+
+
+def test_posted_index_reads_caption_from_first_comment():
+    ig = FakeInstagram()
+    ig.recent_media = lambda limit=100: [{"id": "M9", "caption": "", "permalink": "https://ig/9"}]
+    ig.first_comment = lambda media_id: "A ORIGEM grega da PALAVRA IDIOTA\n\nDesc"
+    index = instagram_queue.posted_index(ig, None, log=lambda m: None)
+    assert index.find({"title": "A origem grega da palavra idiota"}) == "https://ig/9"

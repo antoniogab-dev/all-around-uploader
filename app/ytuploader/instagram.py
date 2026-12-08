@@ -232,6 +232,18 @@ class Instagram:
     def comment(self, media_id: str, message: str) -> str:
         return self._post(f"{media_id}/comments", message=message).get("id", "")
 
+    def container_status(self, container_id: str) -> str:
+        try:
+            return str(self._get(container_id, fields="status_code").get("status_code") or "")
+        except InstagramError:
+            return ""
+
+    def first_comment(self, media_id: str) -> str:
+        """Oldest comment of a post (where the caption goes when Instagram drops it)."""
+        rows = self._get(f"{media_id}/comments", fields="text,timestamp", limit="50").get("data", [])
+        rows.sort(key=lambda r: r.get("timestamp", ""))
+        return rows[0].get("text", "") if rows else ""
+
     def permalink(self, media_id: str) -> str:
         return self.media_info(media_id).get("permalink", "")
 

@@ -7,6 +7,7 @@ title has one of the person's names is used; otherwise a new one is made from PL
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -90,6 +91,7 @@ class Playlists:
         playlist_id = response.json()["id"]
         self.mine().append({"id": playlist_id, "title": title})
         self._ids[person.name] = playlist_id
+        self._contents[playlist_id] = set()  # new and empty (listing it right away can answer 404)
         self.log(f"   New playlist '{title}'.")
         return playlist_id
 
@@ -116,10 +118,14 @@ class Playlists:
                 playlist_id = self.playlist_for(person)
                 if video_id in self.contents(playlist_id):
                     continue
-                response = self.yt.http.post(
-                    f"{API}/playlistItems", params={"part": "snippet"}, headers=self.yt._headers(),
-                    json={"snippet": {"playlistId": playlist_id,
-                                      "resourceId": {"kind": "youtube#video", "videoId": video_id}}})
+                for wait in (0, 5, 15, 30):  # a playlist created seconds ago can still answer 404
+                    time.sleep(wait)
+                    response = self.yt.http.post(
+                        f"{API}/playlistItems", params={"part": "snippet"}, headers=self.yt._headers(),
+                        json={"snippet": {"playlistId": playlist_id,
+                                          "resourceId": {"kind": "youtube#video", "videoId": video_id}}})
+                    if response.status_code != 404:
+                        break
                 if response.status_code != 200:
                     raise self.yt._error(response)
                 self._contents[playlist_id].add(video_id)
