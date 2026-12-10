@@ -318,13 +318,13 @@ class FakeSupoClip:
                 "next_offset": None})
         if path == "/tasks/t1/clips":
             return httpx.Response(200, json={"clips": [
-                {"id": "c2", "clip_order": 2, "hook_title": "", "duration": 45.0, "video_url": "/tasks/t1/clips/c2/file"},
+                {"id": "c2", "clip_order": 2, "hook_title": "", "duration": 45.0, "virality_score": 85, "video_url": "/tasks/t1/clips/c2/file"},
                 {"id": "c3", "clip_order": 3, "hook_title": "Clipe longo para o TikTok", "duration": 95.5,
                  "video_url": "/tasks/t1/clips/c3/file"},
                 {"id": "c1", "clip_order": 1, "hook_title": "A dor de perder um carro especial",
                  "video_url": "/tasks/t1/clips/c1/file"}]})
-        if path == "/tasks/t1/post-skips" and self.skipped is not None:
-            return httpx.Response(200, json={"clip_ids": self.skipped})
+        if path == "/tasks/t1/post-skips":
+            return httpx.Response(200, json={"clip_ids": self.skipped or []})
         if path == "/tasks/t1/clip-descriptions":
             clips = {"c1": {"summary": "Resumo um.", "hashtags": ["carros", "perda"],
                             "description": "Resumo um.\n\nTikTok: @azphilosophyofc\n\n#carros #perda"}}
@@ -454,7 +454,7 @@ def test_supoclip_long_clips_are_for_tiktok(tmp_path: Path, monkeypatch, capsys)
     real_client = httpx.Client
     monkeypatch.setattr(ytupload.httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(route)))
     assert main(["check", "--env", str(env)]) == 0
-    assert "2 to upload; 0 already on the channel; 0 uploaded or skipped before; 1 for TikTok (1:30 or longer); 3 in all" \
+    assert "2 to upload; 0 already on the channel; 0 uploaded or skipped before; 1 for TikTok (1:30 or longer); 0 marked \"Don't post\"; 3 in all" \
         in capsys.readouterr().out
     assert main(["upload", "--env", str(env)]) == 0
     assert "(TikTok). Not sent to YouTube" in capsys.readouterr().out
@@ -964,3 +964,46 @@ def test_posted_index_reads_caption_from_first_comment():
     ig.first_comment = lambda media_id: "A ORIGEM grega da PALAVRA IDIOTA\n\nDesc"
     index = instagram_queue.posted_index(ig, None, log=lambda m: None)
     assert index.find({"title": "A origem grega da palavra idiota"}) == "https://ig/9"
+
+
+def test_locked_channel_refuses_other_channel(tmp_path: Path):
+    secret = write_client(tmp_path)
+    token = tmp_path / "data" / "youtube_token.json"
+    write_token(token)
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    fake = FakeGoogle()
+    other = ytupload.YouTube(secret, token, client=httpx.Client(transport=httpx.MockTransport(fake)),
+                             channel_id="UCother")
+    with pytest.raises(ytupload.WrongChannel):
+        other.upload(video, ytupload.read_item(video, []).body("private", "27", False), log=lambda m: None)
+    assert fake.received == b""  # nothing was sent
+    right = ytupload.YouTube(secret, token, client=httpx.Client(transport=httpx.MockTransport(fake)),
+                             channel_id="UCx")
+    assert right.upload(video, ytupload.read_item(video, []).body("private", "27", False), log=lambda m: None) == "VID123"
+
+
+def test_supoclip_min_score_and_missing_skip_list(tmp_path: Path):
+    from ytuploader import supoclip
+    fake = FakeSupoClip()
+    sc = supoclip.SupoClip("http://127.0.0.1:8000", "KEY", client=httpx.Client(transport=httpx.MockTransport(fake)))
+    logs = []
+    found = supoclip.fetch_new(sc, tmp_path, {}, log=logs.append, max_seconds=90, min_score=80)
+    assert [key for _, key in found] == ["supoclip/t1/c2"]  # c1 has no score: not posted
+    assert any("score under 80" in line for line in logs)
+    assert supoclip.blocked(sc, 80) == (set(), {"supoclip/t1/c1", "supoclip/t1/c3"})
+
+    def old(request):  # SupoClip not rebuilt: no "Don't post" list
+        return httpx.Response(404) if request.url.path.endswith("/post-skips") else fake(request)
+    sc = supoclip.SupoClip("http://127.0.0.1:8000", "KEY", client=httpx.Client(transport=httpx.MockTransport(old)))
+    with pytest.raises(supoclip.SupoClipError, match="Rebuild"):
+        supoclip.fetch_new(sc, tmp_path, {}, log=lambda m: None)
+
+
+def test_supoclip_fetch_limit(tmp_path: Path):
+    from ytuploader import supoclip
+    fake = FakeSupoClip()
+    sc = supoclip.SupoClip("http://127.0.0.1:8000", "KEY", client=httpx.Client(transport=httpx.MockTransport(fake)))
+    found = supoclip.fetch_new(sc, tmp_path, {}, log=lambda m: None, limit=1)
+    assert len(found) == 1
+    assert sum(1 for c in fake.calls if c.endswith("/file")) == 1  # the others are not downloaded

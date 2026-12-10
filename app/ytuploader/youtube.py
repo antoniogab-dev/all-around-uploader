@@ -49,6 +49,10 @@ class YouTubeError(RuntimeError):
     pass
 
 
+class WrongChannel(YouTubeError):
+    """The sign-in belongs to a different channel than CHANNEL_ID in .env."""
+
+
 def find_client_secret(folder: Path, configured: str = "") -> Path | None:
     """The JSON downloaded from Google Cloud (Credentials -> OAuth client ID -> Desktop app)."""
     if configured:
@@ -169,7 +173,10 @@ def login(client_file: Path, token_file: Path, log: Log = print, open_browser: b
 
 # -- API client ------------------------------------------------------------------------
 class YouTube:
-    def __init__(self, client_file: Path, token_file: Path, client: httpx.Client | None = None):
+    def __init__(self, client_file: Path, token_file: Path, client: httpx.Client | None = None,
+                 channel_id: str = ""):
+        self.channel_id = channel_id.strip()  # when set, nothing is done on any other channel
+        self._channel_checked = False
         self.client_id, self.client_secret = read_client(client_file)
         self.token_file = token_file
         if not token_file.exists():
@@ -197,7 +204,17 @@ class YouTube:
         return self.token["access_token"]
 
     def _headers(self, **extra: str) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self.access_token()}", **extra}
+        headers = {"Authorization": f"Bearer {self.access_token()}", **extra}
+        if self.channel_id and not self._channel_checked:
+            self._channel_checked = True  # first, so my_channel() below can call _headers
+            channel = self.my_channel()
+            if channel["id"] != self.channel_id:
+                self._channel_checked = False
+                raise WrongChannel(
+                    f"This sign-in is for the channel '{channel['snippet']['title']}' ({channel['id']}), but the "
+                    f"program is locked to {self.channel_id} (CHANNEL_ID in .env). Nothing was done. "
+                    "Run login.bat again and pick the right channel.")
+        return headers
 
     @staticmethod
     def _error(response: httpx.Response) -> YouTubeError:

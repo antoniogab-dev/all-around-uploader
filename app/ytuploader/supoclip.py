@@ -84,7 +84,9 @@ class SupoClip:
         except httpx.TransportError as error:
             raise SupoClipError(f"Could not reach SupoClip at {self.base} ({error}). Is SupoClip running?")
         if response.status_code in (404, 405):
-            return set()
+            raise SupoClipError("SupoClip has no \"Don't post\" list (404). Rebuild it with "
+                                "'docker-compose up -d --build' in the SupoClip folder. Nothing from SupoClip "
+                                "is posted until then.")
         if response.status_code >= 400:
             raise SupoClipError(f"SupoClip said {response.status_code} for the 'Don't post' list: {response.text[:300]}")
         return {str(i) for i in response.json().get("clip_ids") or []}
@@ -119,9 +121,28 @@ def all_clips(sc: SupoClip) -> list[tuple[str, str, float | None]]:
     return found
 
 
+def blocked(sc: SupoClip, min_score: float = 0) -> tuple[set[str], set[str]]:
+    """Keys that must not be posted anywhere: (marked "Don't post", score under min_score)."""
+    marked, low = set(), set()
+    for task in sc.finished_tasks():
+        task_id = str(task["id"])
+        skips = sc.skipped(task_id)
+        for clip in sc.clips(task_id):
+            key = f"supoclip/{task_id}/{clip['id']}"
+            if str(clip["id"]) in skips:
+                marked.add(key)
+            elif not score_ok(clip, min_score):
+                low.add(key)
+    return marked, low
+
+
 def task_keys(sc: SupoClip) -> list[str]:
     """Keys of every clip of every finished task (for skip-existing)."""
     return [key for key, _, _ in all_clips(sc)]
+
+
+def score_ok(clip: dict, min_score: float) -> bool:
+    return not min_score or float(clip.get("virality_score") or 0) >= min_score
 
 
 def for_tiktok(clip: dict, max_seconds: float) -> bool:
@@ -133,7 +154,8 @@ def for_tiktok(clip: dict, max_seconds: float) -> bool:
 def fetch_new(sc: SupoClip, cache_dir: Path, done: set[str] | dict, log: Log = print,
               already_posted: Callable[[str, float | None], str | None] | None = None,
               mark_posted: Callable[[str, str], None] | None = None,
-              max_seconds: float = 0, min_seconds: float = 0) -> list[tuple[Path, str]]:
+              max_seconds: float = 0, min_seconds: float = 0, min_score: float = 0,
+              limit: int = 0) -> list[tuple[Path, str]]:
     """Downloads the clips not uploaded yet. Returns (video path, key) pairs in upload order.
 
     `already_posted(title, seconds)` returns the YouTube id of a video already on the channel;
@@ -149,6 +171,12 @@ def fetch_new(sc: SupoClip, cache_dir: Path, done: set[str] | dict, log: Log = p
                 log(f"SupoClip: {len(marked)} clip(s) in '{task.get('source_title') or task_id}' are marked "
                     f"\"Don't post\". Skipped.")
                 clips = [c for c in clips if str(c["id"]) not in skipped]
+        if min_score and clips:
+            low = [c for c in clips if not score_ok(c, min_score)]
+            if low:
+                log(f"SupoClip: {len(low)} clip(s) in '{task.get('source_title') or task_id}' have a score "
+                    f"under {int(min_score)}. Not posted.")
+                clips = [c for c in clips if c not in low]
         if min_seconds:  # TikTok run: only the long clips
             clips = [c for c in clips if for_tiktok(c, min_seconds)]
         long_ones = [c for c in clips if for_tiktok(c, max_seconds)]
@@ -213,6 +241,8 @@ def fetch_new(sc: SupoClip, cache_dir: Path, done: set[str] | dict, log: Log = p
                 log(f"   Clip {clip.get('clip_order')}: {error}")
                 continue
             found.append((video, key))
+            if limit and len(found) >= limit:
+                return found  # enough for this run: the rest is not downloaded
     return found
 
 

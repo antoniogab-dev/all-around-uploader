@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import time
 from datetime import datetime
@@ -77,11 +78,27 @@ def cmd_login(config: Config, log) -> int:
     secret = _client_secret(config, log)
     if not secret:
         return 1
+    token = _token_file(config)
+    new_token = token.with_name(token.stem + ".new.json")
     try:
-        youtube.login(secret, _token_file(config), log=log)
+        youtube.login(secret, new_token, log=log)
+        channel = youtube.YouTube(secret, new_token).my_channel()
     except Exception as error:
+        new_token.unlink(missing_ok=True)
         log(f"YouTube sign-in failed: {error}")
         return 1
+    name = channel["snippet"]["title"]
+    if config.channel_id and channel["id"] != config.channel_id:
+        new_token.unlink(missing_ok=True)  # the old sign-in (if any) stays as it was
+        log(f"WRONG CHANNEL: you picked '{name}' ({channel['id']}), but this program only works with "
+            f"{config.channel_id} (CHANNEL_ID in .env). The sign-in was NOT saved.")
+        log("Run login.bat again and, when Google asks which channel to use, pick the right one.")
+        return 1
+    new_token.replace(token)
+    if not config.channel_id:
+        update_env_file(config.env_path, "CHANNEL_ID", channel["id"])
+        config.channel_id = channel["id"]
+        log(f"Locked to the channel '{name}' ({channel['id']}): CHANNEL_ID saved in .env.")
     log("YouTube connected. Checking...")
     return cmd_check(config, log)
 
@@ -91,12 +108,14 @@ def cmd_check(config: Config, log) -> int:
     if not secret:
         return 1
     try:
-        channel = youtube.YouTube(secret, _token_file(config)).my_channel()
+        channel = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id).my_channel()
     except Exception as error:
         log(f"YouTube problem: {error}")
         return 1
-    log(f"YouTube OK: channel '{channel['snippet']['title']}' ({channel['id']}).")
-    if not youtube.YouTube(secret, _token_file(config)).can_upload_captions():
+    log(f"YouTube OK: channel '{channel['snippet']['title']}' ({channel['id']})."
+        + (" Locked to this channel (CHANNEL_ID)." if config.channel_id else
+           " Not locked: put CHANNEL_ID in .env to allow only this channel."))
+    if not youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id).can_upload_captions():
         log("   Note: run login.bat again once, so the program can also add subtitles (captions).")
     yt_index, index = channel_index(config, log)
     state = State(config.data_dir / "state.json")
@@ -119,19 +138,25 @@ def cmd_check(config: Config, log) -> int:
             f"{len(cuts)} in all).")
     if config.supoclip_url:
         try:
-            clips = supoclip.all_clips(supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key))
+            sc = supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key)
+            clips = supoclip.all_clips(sc)
+            marked, low = supoclip.blocked(sc, config.min_score)
         except supoclip.SupoClipError as error:
             log(f"   SupoClip problem: {error}")
             return 1
         done = state.values.get("supoclip_uploaded", {})
         limit = config.shorts_max_seconds
-        tiktok = [c for c in clips if limit and c[2] is not None and c[2] >= limit]
-        shorts = [c for c in clips if c not in tiktok]
+        kept = [c for c in clips if c[0] not in marked and c[0] not in low]
+        tiktok = [c for c in kept if limit and c[2] is not None and c[2] >= limit]
+        shorts = [c for c in kept if c not in tiktok]
         new = [c for c in shorts if c[0] not in done]
         posted = [c for c in new if on_channel(c[1], c[2])]
         log(f"   SupoClip: {config.supoclip_url} ({len(new) - len(posted)} to upload; "
             f"{len(posted)} already on the channel; {len(shorts) - len(new)} uploaded or skipped before; "
-            f"{len(tiktok)} for TikTok ({limit // 60}:{limit % 60:02d} or longer); {len(clips)} in all).")
+            f"{len(tiktok)} for TikTok ({limit // 60}:{limit % 60:02d} or longer); "
+            f"{len(marked)} marked \"Don't post\"; "
+            + (f"{len(low)} with a score under {config.min_score}; " if config.min_score else "")
+            + f"{len(clips)} in all).")
     log(f"   Privacy: {config.privacy}. Short videos publish at: {', '.join(config.publish_times) or 'no schedule'}.")
     if config.long_publish_time:
         log(f"   Long videos (LongCut) publish at {config.long_publish_time}, one every {config.long_every_days} day(s).")
@@ -190,7 +215,7 @@ def channel_index(config: Config, log) -> tuple["youtube.YouTube | None", "youtu
     if not secret or not _token_file(config).exists():
         return None, None
     try:
-        yt = youtube.YouTube(secret, _token_file(config))
+        yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id)
         if not config.skip_posted:
             return yt, None
         videos = yt.channel_videos()
@@ -231,7 +256,7 @@ def collect(config: Config, target: str | None, state: State, log,
                 sc, config.data_dir / "supoclip", done, log=log,
                 already_posted=index.find if index else None,
                 mark_posted=lambda key, video_id: _record(state, key, f"on-channel:{video_id}"),
-                max_seconds=config.shorts_max_seconds)
+                max_seconds=config.shorts_max_seconds, min_score=config.min_score)
             for video, key in found:
                 videos.append(video)
                 supoclip_keys[video] = key
@@ -327,7 +352,7 @@ def cmd_upload(config: Config, log, target: str | None, dry_run: bool) -> int:
         if not secret:
             return 1
         try:
-            yt = youtube.YouTube(secret, _token_file(config))
+            yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id)
         except Exception as error:
             log(f"YouTube problem: {error}")
             return 1
@@ -450,7 +475,7 @@ def cmd_tiktok_check(config: Config, log) -> int:
     return 0
 
 
-def cmd_tiktok_upload(config: Config, log, dry_run: bool) -> int:
+def cmd_tiktok_upload(config: Config, log, dry_run: bool, scheduled: bool = False) -> int:
     if not config.supoclip_url:
         log("Set SUPOCLIP_URL and SUPOCLIP_API_KEY in .env first.")
         return 1
@@ -472,7 +497,8 @@ def cmd_tiktok_upload(config: Config, log, dry_run: bool) -> int:
     try:
         found = supoclip.fetch_new(
             supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key), config.data_dir / "tiktok",
-            state.values.get("tiktok_uploaded", {}), log=log, min_seconds=config.shorts_max_seconds)
+            state.values.get("tiktok_uploaded", {}), log=log, min_seconds=config.shorts_max_seconds,
+            min_score=config.min_score, limit=config.tiktok_per_run if scheduled else 0)
     except supoclip.SupoClipError as error:
         log(f"SupoClip problem: {error}")
         return 1
@@ -542,7 +568,7 @@ def cmd_captions(config: Config, log, video_id: str | None) -> int:
     secret = _client_secret(config, log)
     if not secret:
         return 1
-    yt = youtube.YouTube(secret, _token_file(config))
+    yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id)
     if not yt.can_upload_captions():
         log("This sign-in has no permission for subtitles. Run login.bat again, then this again.")
         return 1
@@ -611,7 +637,7 @@ def cmd_playlists(config: Config, log) -> int:
     secret = _client_secret(config, log)
     if not secret:
         return 1
-    yt = youtube.YouTube(secret, _token_file(config))
+    yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id)
     lists = _playlists(config, yt, log)
     if not lists:
         log("Playlists are off (PLAYLISTS=false in .env).")
@@ -716,7 +742,7 @@ def cmd_instagram_post(config: Config, log) -> int:
         state = State(config.data_dir / "state.json")
         done = state.values.get("instagram_posted", {})
         secret = youtube.find_client_secret(config.root, config.client_secret)
-        yt = youtube.YouTube(secret, _token_file(config)) if secret and _token_file(config).exists() else None
+        yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id) if secret and _token_file(config).exists() else None
         public_ids: set[str] | None = None
         new_public: list[tuple[str, str]] = []  # (key, video id) public on YouTube, not on Instagram, not queued
         if yt:
@@ -746,9 +772,21 @@ def cmd_instagram_post(config: Config, log) -> int:
             marks[key] = media_id
             state.set("instagram_posted", marks)
 
-        if new_public and config.supoclip_url:
-            info = yt.videos_info([vid for _, vid in new_public])
+        if config.supoclip_url:  # never post a clip marked "Don't post" or under MIN_SCORE
             sc = supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key)
+            try:
+                marked, low = supoclip.blocked(sc, config.min_score)
+            except supoclip.SupoClipError as error:
+                log(f"Instagram: nothing posted this time: {error}")
+                return 1
+            stop = marked | low
+            new_public = [(k, v) for k, v in new_public if k not in stop]
+            for folder, data in instagram_queue.waiting(queue):
+                if data.get("key") in stop:
+                    log(f"Instagram: '{data.get('title')}' is marked \"Don't post\" or under the score; removed from the queue.")
+                    shutil.rmtree(folder, ignore_errors=True)
+        if new_public and config.supoclip_url:
+            info = yt.videos_info([vid for _, vid in new_public]) if new_public else {}
             for key, vid in new_public:
                 details = info.get(vid, {})
                 data = {"key": key, "title": details.get("title", ""), "youtube_id": vid}
@@ -793,7 +831,7 @@ def cmd_instagram_queue_existing(config: Config, log) -> int:
     if not secret or not config.supoclip_url:
         log("Needs the YouTube sign-in and SUPOCLIP_URL.")
         return 1
-    yt = youtube.YouTube(secret, _token_file(config))
+    yt = youtube.YouTube(secret, _token_file(config), channel_id=config.channel_id)
     sc = supoclip.SupoClip(config.supoclip_url, config.supoclip_api_key)
     state = State(config.data_dir / "state.json")
     queue = _ig_queue(config)
@@ -868,14 +906,59 @@ def cmd_instagram_schedule(config: Config, log) -> int:
     return 0
 
 
+TIKTOK_TASK = "All-Around Uploader - TikTok"
+
+
+def cmd_tiktok_schedule(config: Config, log) -> int:
+    """Windows tasks that post TIKTOK_PER_RUN clip(s) on TikTok at each time of TIKTOK_TIMES, hidden.
+    (TikTok's API has no scheduled posts, so the post goes out when the task runs.)"""
+    import re
+    import subprocess
+
+    times = [t for t in config.tiktok_times if re.fullmatch(r"\d{1,2}:\d{2}", t)]
+    if not times:
+        log("Put the times in TIKTOK_TIMES in .env, for example TIKTOK_TIMES=10:30,17:30.")
+        return 1
+    bat = config.root / "tiktok-auto.bat"
+    if not bat.exists():
+        log(f"Missing {bat.name}.")
+        return 1
+    runner = config.root / "tiktok-auto.vbs"
+    runner.write_text(f'CreateObject("WScript.Shell").Run """{bat}""", 0, False\r\n', encoding="utf-8")
+    try:
+        old = subprocess.run(["schtasks", "/Query", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+    except FileNotFoundError:
+        log("This only works on Windows (schtasks was not found).")
+        return 1
+    for line in old.stdout.splitlines():  # remove the times that are no longer wanted
+        name = line.split(",")[0].strip('"').lstrip("\\")
+        if name.startswith(TIKTOK_TASK + " "):
+            subprocess.run(["schtasks", "/Delete", "/F", "/TN", name], capture_output=True, text=True)
+    for at in times:
+        hh, mm = at.split(":")
+        at = f"{int(hh):02d}:{mm}"
+        name = f"{TIKTOK_TASK} {at.replace(':', 'h')}"
+        result = subprocess.run(["schtasks", "/Create", "/F", "/SC", "DAILY", "/ST", at, "/TN", name,
+                                 "/TR", f'wscript.exe "{runner}"'], capture_output=True, text=True)
+        if result.returncode != 0:
+            log(f"Could not create the task for {at}: {result.stderr or result.stdout}")
+            return 1
+    mode = "sends it to your TikTok inbox (draft)" if config.tiktok_mode == "draft" else "posts it"
+    log(f"Windows tasks created: every day at {', '.join(times)} the program takes {config.tiktok_per_run} new "
+        f"TikTok clip(s) and {mode} (only while the PC is on and you are signed in to Windows). "
+        "To remove them: tiktok-unschedule.bat.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="yt-uploader", description="Uploads videos to your YouTube channel.")
     parser.add_argument("command", nargs="?", default="upload", choices=["login", "check", "upload", "skip-existing",
                                  "tiktok-login", "tiktok-check", "tiktok-upload", "captions",
                                  "instagram-check", "instagram-post", "instagram-queue-existing",
-                                 "instagram-schedule", "playlists"])
+                                 "instagram-schedule", "playlists", "tiktok-schedule"])
     parser.add_argument("path", nargs="?", help="video file or folder (for 'upload'), or a YouTube video id (for 'captions')")
     parser.add_argument("--dry-run", action="store_true", help="only for 'upload': show what would happen")
+    parser.add_argument("--scheduled", action="store_true", help="for 'tiktok-upload': post only TIKTOK_PER_RUN clip(s)")
     parser.add_argument("--env", default=str(ROOT / ".env"), help="settings file")
     args = parser.parse_args(argv)
 
@@ -890,7 +973,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "tiktok-check":
         return cmd_tiktok_check(config, log)
     if args.command == "tiktok-upload":
-        return cmd_tiktok_upload(config, log, args.dry_run)
+        return cmd_tiktok_upload(config, log, args.dry_run, args.scheduled)
+    if args.command == "tiktok-schedule":
+        return cmd_tiktok_schedule(config, log)
     if args.command == "playlists":
         return cmd_playlists(config, log)
     if args.command == "instagram-check":

@@ -52,6 +52,7 @@ class Config:
     tags: list[str] = field(default_factory=list)
     made_for_kids: bool = False
     caption_language: str = "pt-BR"
+    channel_id: str = ""
     caption_name: str = ""
     long_publish_time: str = ""
     long_every_days: int = 3
@@ -59,10 +60,13 @@ class Config:
     caps_words: int = 2
     skip_posted: bool = True
     shorts_max_seconds: int = 90
+    min_score: int = 0
     tiktok_client_key: str = ""
     tiktok_client_secret: str = ""
     tiktok_mode: str = "direct"
     tiktok_privacy: str = "PUBLIC_TO_EVERYONE"
+    tiktok_times: list[str] = field(default_factory=list)
+    tiktok_per_run: int = 1
     supoclip_url: str = ""
     supoclip_api_key: str = ""
     ig_access_token: str = ""
@@ -101,6 +105,7 @@ class Config:
             tags=_list(get("TAGS")),
             made_for_kids=_bool(get("MADE_FOR_KIDS"), False),
             caption_language=get("CAPTION_LANGUAGE", "pt-BR").strip(),
+            channel_id=get("CHANNEL_ID", "").strip(),
             caption_name=get("CAPTION_NAME").strip(),
             long_publish_time=get("LONG_PUBLISH_TIME").strip(),
             long_every_days=max(1, _int(get("LONG_EVERY_DAYS"), 3)),
@@ -108,10 +113,13 @@ class Config:
             caps_words=_int(get("CAPS_WORDS"), 2),
             skip_posted=_bool(get("SKIP_ALREADY_POSTED"), True),
             shorts_max_seconds=_int(get("SHORTS_MAX_SECONDS"), 90),
+            min_score=_int(get("MIN_SCORE"), 0),
             tiktok_client_key=get("TIKTOK_CLIENT_KEY").strip(),
             tiktok_client_secret=get("TIKTOK_CLIENT_SECRET").strip(),
             tiktok_mode=get("TIKTOK_MODE", "direct").strip().lower(),
             tiktok_privacy=get("TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE").strip().upper(),
+            tiktok_times=[t.strip() for t in get("TIKTOK_TIMES", "10:30,17:30").split(",") if t.strip()],
+            tiktok_per_run=_int(get("TIKTOK_PER_RUN"), 1),
             supoclip_url=get("SUPOCLIP_URL").strip(),
             supoclip_api_key=get("SUPOCLIP_API_KEY").strip(),
             ig_access_token=get("IG_ACCESS_TOKEN").strip(),

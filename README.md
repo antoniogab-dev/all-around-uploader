@@ -23,6 +23,14 @@ Double-click **`login.bat`**. Your browser opens. Choose the Google account of y
 
 `check.bat` tests the connection at any time.
 
+## One channel only
+
+The first `login.bat` saves the channel's id as `CHANNEL_ID` in `.env`. After that the program
+works only with that channel: if a later sign-in picks another channel of the same Google
+account, the sign-in is not saved, and if the saved sign-in ever belongs to another channel,
+nothing is uploaded or changed. When Google asks "Choose an account or brand account", pick the
+channel named in `CHANNEL_ID`.
+
 ## Uploading
 
 1. Put the videos in the **`upload`** folder (it is created the first time you run `upload.bat`).
