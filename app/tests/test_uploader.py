@@ -1007,3 +1007,16 @@ def test_supoclip_fetch_limit(tmp_path: Path):
     found = supoclip.fetch_new(sc, tmp_path, {}, log=lambda m: None, limit=1)
     assert len(found) == 1
     assert sum(1 for c in fake.calls if c.endswith("/file")) == 1  # the others are not downloaded
+
+
+def test_cover_prefers_thumbnail_then_sharp_frame():
+    from ytuploader import cover
+    size = cover.W * cover.H
+    flat = bytes([100]) * size
+    noisy = bytes((i * 37) % 256 for i in range(size))
+    other = bytes((i * 91 + 7) % 256 for i in range(size))
+    frames = [flat] * 4 + [noisy] * 3 + [flat] * 3 + [other] * 3 + [flat] * 4
+    index, why = cover.choose(frames, thumbnail=other)
+    assert frames[index] == other and "thumbnail" in why
+    index, why = cover.choose(frames)
+    assert frames[index] != flat and "sharpest" in why

@@ -13,3 +13,6 @@ youtube_token.json
 # made by instagram-schedule (has your local path)
 instagram-auto.vbs
 tiktok-auto.vbs
+
+# review videos and screenshots for the API audits (local only)
+audit/

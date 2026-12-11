@@ -1,21 +1,35 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>All-Around Uploader</title><style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:720px;margin:40px auto;padding:0 20px;line-height:1.6;color:#1f2933;background:#f7f8fa}h1{color:#1c345c}h2{color:#1c5a68;margin-top:1.6em}a{color:#1c5a68}header{display:flex;align-items:center;gap:14px}header img{width:56px;height:56px;border-radius:12px}footer{margin-top:3em;font-size:.9em;color:#5b6b78}.yt{display:flex;align-items:center;gap:16px;margin:28px 0;padding:16px 20px;background:#fff;border:1px solid #d9dee4;border-radius:12px}.yt img{width:300px;max-width:100%;height:auto;display:block}.yt{flex-wrap:wrap}.box{background:#fff;border:1px solid #d9dee4;border-radius:12px;padding:6px 20px}</style></head><body>
-<header><img src="icon.png" alt=""><h1>All-Around Uploader</h1></header>
-<p><strong>All-Around Uploader</strong> is a free desktop app for Windows that publishes a video creator's own short and long video clips to the creator's own YouTube channel, and also to TikTok and Instagram. It runs on the creator's own computer, has no server and no accounts of its own, and shows no ads.</p>
-<h2>What the app does</h2>
-<ul>
-<li>Uploads the creator's video clips to their own YouTube channel, with title, description, tags and thumbnail.</li>
-<li>Schedules each video to go public at a chosen time (for example, three Shorts a day).</li>
-<li>Adds the creator's subtitle file (.srt) and sets the video's language.</li>
-<li>Puts each video in the creator's own playlists (one playlist per speaker).</li>
-<li>Reads the list of videos already on the creator's channel, so the same video is never uploaded twice.</li>
-<li>Optionally posts the same short clips on the creator's own TikTok and Instagram accounts.</li>
-</ul>
-<h2>How it uses your Google account</h2>
-<p>You sign in with Google once, on your own computer, and choose the YouTube channel. The app asks only for the YouTube permissions it needs for the features above. Your sign-in stays on your computer; it is never sent to the app's developer or to anyone else. You can remove the app's access at any time at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>. Details are in the <a href="privacy.html">Privacy Policy</a>.</p>
+<title>All-Around Uploader - post your videos to YouTube, TikTok and Instagram</title><meta name="description" content="Free Windows desktop app that posts a creator's own video clips to their own YouTube, TikTok and Instagram accounts.">
+<link rel="icon" href="favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png"><link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css"></head><body><header class="top"><div class="wrap"><a class="brand" href="index.html"><img src="icon.png" alt="All-Around Uploader icon">All-Around Uploader</a><nav><a href="index.html" class=on>Home</a><a href="features.html">Features</a><a href="get-started.html">Get started</a><a href="faq.html">FAQ</a><a href="support.html">Support</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav></div></header>
+<main><div class="wrap">
+
+<section class="hero"><img src="icon.png" alt="All-Around Uploader app icon"><div>
+<h1>All-Around Uploader</h1>
+<p class="lead">A free desktop app for Windows that posts a video creator's own clips to their own <strong>YouTube</strong> channel, <strong>TikTok</strong> account and <strong>Instagram</strong> account, on a schedule, from one folder.</p>
+<a class="btn" href="get-started.html">Get started</a><a class="btn alt" href="features.html">See all features</a><a class="btn alt" href="https://github.com/antoniogab-dev/all-around-uploader">GitHub</a>
+</div></section>
+<h2>One folder, three platforms</h2>
+<div class="grid">
+<div class="card"><h3>YouTube</h3><p>Uploads Shorts and long videos with title, description, tags, thumbnail and subtitles, schedules when each one goes public and adds it to the right playlist.</p></div>
+<div class="card"><h3>TikTok</h3><p>Sends short clips to the creator's TikTok account with the official Content Posting API: as a draft in the TikTok inbox to finish in the app, or posted directly with a title and caption.</p></div>
+<div class="card"><h3>Instagram</h3><p>Posts the same short clip as a Reel on the creator's own Instagram professional account, at the time it goes public on YouTube.</p></div>
+</div>
+<h2>How it works</h2>
+<ol class="steps">
+<li><strong>Install it on your PC.</strong> The app runs on your own Windows computer. There is no server and no account to create.</li>
+<li><strong>Connect your accounts.</strong> Sign in to YouTube, TikTok and Instagram on each platform's own official sign-in page and approve the permissions.</li>
+<li><strong>Put your clips in a folder.</strong> Add a video and, if you want, a text file with its title and description and an image for the thumbnail.</li>
+<li><strong>Let it post.</strong> The app uploads each clip once, at the times you chose, and remembers what it already sent so nothing is posted twice.</li>
+</ol>
+<h2>See it in action</h2>
+<p>A short clip posted to TikTok with the Content Posting API. The window shows the upload progress and TikTok's answer:</p>
+<img class="shot" src="shot-tiktok-post.png" alt="All-Around Uploader window showing a clip uploaded to TikTok with status PUBLISH_COMPLETE">
+<h2>Your data stays with you</h2>
+<p>Your sign-ins are saved only on your own computer and are never sent to the app's developer or anyone else. The app has no ads, no analytics and no user database. You can remove its access at any time in your Google, TikTok or Instagram settings; see <a href="support.html#revoke">how to remove access</a> and the <a href="privacy.html">Privacy Policy</a>.</p>
 <div class="yt"><a href="https://www.youtube.com/channel/UCmiAEm8IpcpPTKxfKXnfPMQ"><img src="developed-with-youtube.png" onerror="this.onerror=null;this.src='https://developers.google.com/static/youtube/images/developed-with-youtube-sentence-case-dark.png'" alt="Developed with YouTube"></a>
 <span>Uses YouTube API Services. Read our <a href="privacy.html"><strong>Privacy Policy</strong></a> and <a href="terms.html"><strong>Terms of Service</strong></a>.</span></div>
-<ul><li><a href="privacy.html">Privacy Policy</a></li><li><a href="terms.html">Terms of Service</a></li></ul>
-<footer>Source code and contact: <a href="https://github.com/antoniogab-dev/all-around-uploader">github.com/antoniogab-dev/all-around-uploader</a></footer>
+</div></main>
+<footer class="site"><div class="wrap"><span>&copy; 2026 All-Around Uploader</span><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a><a href="support.html">Support</a><a href="https://github.com/antoniogab-dev/all-around-uploader">Source code on GitHub</a></div></footer>
 </body></html>

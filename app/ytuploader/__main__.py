@@ -26,7 +26,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import instagram_queue, playlists, supoclip, tiktok, youtube
+from . import cover, instagram_queue, playlists, supoclip, tiktok, youtube
 from .config import Config, update_env_file
 from .instagram import Instagram, InstagramError
 
@@ -516,8 +516,19 @@ def cmd_tiktok_upload(config: Config, log, dry_run: bool, scheduled: bool = Fals
             log(f"   caption: {len(text)} characters; {'draft' if draft else 'direct'}")
             continue
         privacy = tiktok.pick_privacy(config.tiktok_privacy, creator.privacy_options)
+        # TikTok takes the cover as a time in the video (only for direct posts; drafts pick it in the app)
+        cover_ms = None if draft else cover.best_cover_ms(video, item.thumbnail, log)
         try:
-            publish_id = tk.post(video, text, privacy, creator, draft=draft, log=log)
+            try:
+                publish_id = tk.post(video, text, privacy, creator, draft=draft, log=log, cover_ms=cover_ms)
+            except tiktok.TikTokError as error:
+                if error.code != "unaudited_client_can_only_post_to_private_accounts" or privacy == "SELF_ONLY":
+                    raise
+                # an app not audited by TikTok may only post with "Only me" (SELF_ONLY)
+                log("   TikTok only accepts 'Only me' while the app is not audited. Trying again with SELF_ONLY.")
+                privacy = "SELF_ONLY"
+                config.tiktok_privacy = "SELF_ONLY"
+                publish_id = tk.post(video, text, privacy, creator, draft=draft, log=log, cover_ms=cover_ms)
             status = tk.wait(publish_id)
         except tiktok.TikTokError as error:
             log(f"   FAILED: {error}")

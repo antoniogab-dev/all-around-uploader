@@ -38,8 +38,8 @@ PRIVACY_LEVELS = ["PUBLIC_TO_EVERYONE", "MUTUAL_FOLLOW_FRIENDS", "FOLLOWER_OF_CR
 
 HINTS = {
     "unaudited_client_can_only_post_to_private_accounts":
-        " While the TikTok app is not audited, direct posting only works on a private TikTok account. "
-        "Use MODE=draft in .env (the video goes to your TikTok inbox) or make the account private for now.",
+        " While the TikTok app is not audited, a direct post must be 'Only me' (TIKTOK_PRIVACY=SELF_ONLY) "
+        "and the TikTok account must be private. Or use TIKTOK_MODE=draft (the video goes to your TikTok inbox).",
     "spam_risk_too_many_pending_share":
         " TikTok allows at most 5 drafts waiting in the inbox per 24 hours. Post the ones waiting in the "
         "TikTok app (inbox notifications) and run again later.",
@@ -259,7 +259,7 @@ class TikTok:
                     log(f"   upload {number * 100 // count}%")
 
     def post(self, video: Path, caption: str, privacy: str, creator: Creator, draft: bool,
-             log: Log = print) -> str:
+             log: Log = print, cover_ms: int | None = None) -> str:
         """Sends the video. Returns the publish_id."""
         size = video.stat().st_size
         chunk_size, count = chunk_plan(size)
@@ -271,7 +271,7 @@ class TikTok:
                 "post_info": {
                     "title": caption, "privacy_level": privacy,
                     "disable_comment": creator.comment_disabled, "disable_duet": creator.duet_disabled,
-                    "disable_stitch": creator.stitch_disabled, "video_cover_timestamp_ms": 1000,
+                    "disable_stitch": creator.stitch_disabled, "video_cover_timestamp_ms": 1000 if cover_ms is None else cover_ms,
                 },
                 "source_info": source,
             })

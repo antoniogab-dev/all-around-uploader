@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Get started - All-Around Uploader</title><meta name="description" content="Install All-Around Uploader on Windows and connect your accounts.">
+<link rel="icon" href="favicon.ico" sizes="any"><link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png"><link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css"></head><body><header class="top"><div class="wrap"><a class="brand" href="index.html"><img src="icon.png" alt="All-Around Uploader icon">All-Around Uploader</a><nav><a href="index.html">Home</a><a href="features.html">Features</a><a href="get-started.html" class=on>Get started</a><a href="faq.html">FAQ</a><a href="support.html">Support</a><a href="privacy.html">Privacy</a><a href="terms.html">Terms</a></nav></div></header>
+<main><div class="wrap">
+
+<h1>Get started</h1>
+<h2>What you need</h2>
+<ul>
+<li>A Windows 10 or 11 computer.</li>
+<li>Your own YouTube channel, and optionally a TikTok account and an Instagram professional account.</li>
+<li>The free <a href="https://docs.astral.sh/uv/">uv</a> tool for Python (the app installs everything else it needs by itself).</li>
+</ul>
+<h2>Install</h2>
+<ol class="steps">
+<li>Download the app from <a href="https://github.com/antoniogab-dev/all-around-uploader">GitHub</a> (Code &rarr; Download ZIP) and unzip it to a folder on your PC.</li>
+<li>Install uv once: open a terminal and run <code>winget install astral-sh.uv</code>.</li>
+<li>Double-click <code>start.bat</code>. It creates the settings file (<code>.env</code>) the first time.</li>
+</ol>
+<h2>Connect your accounts</h2>
+<ol class="steps">
+<li><strong>YouTube:</strong> double-click <code>login.bat</code>, choose your Google account and channel, and allow access.</li>
+<li><strong>TikTok:</strong> double-click <code>tiktok-login.bat</code>. TikTok's own authorization page opens in your browser. It lists what the app asks for: your basic profile info (to show which account is connected), uploading drafts to your TikTok inbox, and posting videos to your account. Tap <em>Continue</em>.</li>
+<li><strong>Instagram:</strong> double-click <code>instagram-check.bat</code> after adding your Instagram professional account in the settings file.</li>
+</ol>
+<h2>Post your clips</h2>
+<ol class="steps">
+<li>Put your videos in the <code>upload</code> folder. Optionally add a <code>.txt</code> with the same name (first line is the title, the rest is the description) and a <code>.jpg</code> for the thumbnail.</li>
+<li>Double-click <code>upload.bat</code> for YouTube and <code>tiktok-upload.bat</code> for TikTok. To post at fixed times, run <code>tiktok-schedule.bat</code> and <code>instagram-schedule.bat</code> once.</li>
+<li>Use <code>preview.bat</code> any time to see what would be posted, without posting anything.</li>
+</ol>
+<p>Questions? See the <a href="faq.html">FAQ</a> or <a href="support.html">Support</a>.</p>
+</div></main>
+<footer class="site"><div class="wrap"><span>&copy; 2026 All-Around Uploader</span><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a><a href="support.html">Support</a><a href="https://github.com/antoniogab-dev/all-around-uploader">Source code on GitHub</a></div></footer>
+</body></html>
