@@ -23,8 +23,20 @@
 <li>Write the caption, choose who can watch it and which interactions are allowed, and tell TikTok if the video promotes a brand.</li>
 <li>Click <em>Post</em>, or <em>Send to TikTok inbox</em> to finish it in the TikTok app. The screen follows the upload until TikTok says it is done.</li>
 </ol>
-<h2>YouTube and Instagram</h2>
-<p>Double-click <code>login.bat</code> to connect your YouTube channel, and see the <a href="https://github.com/antoniogab-dev/all-around-uploader#readme">user guide</a> on our downloads page to connect an Instagram professional account and set posting schedules.</p>
+<h2 id="youtube">YouTube (one-time setup)</h2>
+<ol class="steps">
+<li>In <a href="https://console.cloud.google.com">Google Cloud</a>, create a project and enable <em>YouTube Data API v3</em> (APIs &amp; Services &rarr; Library).</li>
+<li>Set up the <em>OAuth consent screen</em> (type External, add your Google account as a test user, then <em>Publish app</em> so the sign-in does not expire after 7 days).</li>
+<li>Create credentials &rarr; <em>OAuth client ID</em> &rarr; <em>Desktop app</em>, download the JSON file and put it in the app's folder (its name starts with <code>client_secret_</code>; keep it private).</li>
+<li>Double-click <code>login.bat</code>, choose your channel and allow access. Then put videos in the <code>upload</code> folder and double-click <code>upload.bat</code>.</li>
+</ol>
+<h2 id="instagram">Instagram (one-time setup)</h2>
+<ol class="steps">
+<li>You need an Instagram professional (business or creator) account and an access token from your Meta app.</li>
+<li>Open the <code>.env</code> file in the app's folder and fill in <code>IG_ACCESS_TOKEN</code> and <code>IG_USER_ID</code>.</li>
+<li>Double-click <code>instagram-check.bat</code> to test the connection.</li>
+<li>Double-click <code>instagram-schedule.bat</code> once: it creates a Windows task that publishes your queued Reels at their times.</li>
+</ol>
 <p>To stop the app from using an account, click <em>Disconnect</em> on the posting screen or see <a href="support.html#revoke">how to remove access</a>.</p>
 </div></main>
 <footer class="site"><div class="wrap"><span>&copy; 2026 All-Around Uploader</span><a href="pricing.html">Pricing</a><a href="contact.html">Contact</a><a href="support.html">Support</a><a href="privacy.html">Privacy Policy</a><a href="terms.html">Terms of Service</a><a href="https://github.com/antoniogab-dev/all-around-uploader/releases/latest">Download</a></div></footer>

@@ -18,10 +18,13 @@ Get the latest version on the [Releases page](https://github.com/antoniogab-dev/
 3. **TikTok:** double-click `tiktok-studio.bat` and click *Continue with TikTok*. Then pick a
    video, write the caption, choose who can watch it and click *Post* (or *Send to TikTok
    inbox*).
-4. **YouTube:** double-click `login.bat`, then put videos in the `upload` folder and
-   double-click `upload.bat`.
-5. **Instagram:** add your Instagram professional account in the `.env` settings file and run
-   `instagram-check.bat`.
+4. **YouTube** (one-time setup): create a Google Cloud project with the YouTube Data API v3,
+   make an OAuth client of type *Desktop app* and put its `client_secret_....json` file in the
+   app's folder ([step by step](https://antoniogab-dev.github.io/all-around-uploader/get-started.html#youtube)).
+   Then double-click `login.bat`, put videos in the `upload` folder and double-click `upload.bat`.
+5. **Instagram** (one-time setup): fill in `IG_ACCESS_TOKEN` and `IG_USER_ID` in the `.env` file,
+   run `instagram-check.bat`, then `instagram-schedule.bat` once
+   ([step by step](https://antoniogab-dev.github.io/all-around-uploader/get-started.html#instagram)).
 
 More in the [Get started guide](https://antoniogab-dev.github.io/all-around-uploader/get-started.html).
 
