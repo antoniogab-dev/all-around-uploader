@@ -7,13 +7,13 @@
 <h1>Privacy Policy</h1>
 <p><em>Last updated: December 19, 2026</em></p>
 <h2>Summary</h2>
-<p>All-Around Uploader is a desktop app. Your sign-in tokens are stored on your own computer; to finish a TikTok sign-in or renew it, the sign-in code or renewal token passes through our sign-in service, which keeps no copy. Your videos and texts go from your computer to the platform you post to (for Instagram, possibly through a temporary host, see below). We do not run a user database, do not sell or share your data, and do not use ads or analytics.</p>
+<p>All-Around Uploader is a desktop app. Your sign-in tokens are stored on your own computer; to finish a TikTok sign-in, renew it or disconnect, the sign-in code, renewal token or (for Disconnect) access token passes through our sign-in service, which keeps no copy. Your videos and texts go from your computer to the platform you post to (for Instagram, possibly through a temporary host, see below). We do not run a user database, do not sell or share your data, and do not use ads or analytics.</p>
 <h2>What the app accesses, and why</h2>
 <h3>TikTok</h3>
 <div class="box">
 <p><strong><code>user.info.basic</code></strong>: your display name and avatar, only to show which TikTok account is connected on the posting screen.</p>
 <p><strong><code>video.publish</code></strong>: to post the video you chose to your profile, with the caption, privacy and interaction settings you chose, and to read the creator settings TikTok returns (privacy options, maximum video length) before each post.</p>
-<p><strong><code>video.upload</code></strong>: to send the video you chose to your TikTok inbox as a draft, when you click <em>Send to TikTok inbox</em>.</p>
+<p><strong><code>video.upload</code></strong>: to send a video to your TikTok inbox as a draft, when you click <em>Send to TikTok inbox</em>, run <code>tiktok-upload.bat</code> or at the TikTok times you set. You then choose who can watch it and post it in the TikTok app; the app never posts these by itself.</p>
 </div>
 <h3>Google / YouTube</h3>
 <div class="box">
@@ -28,8 +28,8 @@
 <p>Instagram does not accept a video file directly from most accounts: it downloads the video from a public link. By default the app opens a temporary Cloudflare Quick Tunnel (an address like <code>https://xxxx.trycloudflare.com</code>) that serves only that one video from your computer under a random secret path, and closes it when the post is done. If the tunnel cannot be opened, or if you choose <code>IG_HOSTING=litterbox</code>, the complete video is uploaded to Litterbox (<code>litterbox.catbox.moe</code>), a temporary file host that deletes it after 1 hour.</p></div>
 <h2>Where data is stored and for how long</h2>
 <ul>
-<li><strong>On your computer:</strong> TikTok and YouTube sign-in tokens and a list of what was already posted, in the app's <code>data</code> folder, and your Instagram access token in the <code>.env</code> file (<code>IG_ACCESS_TOKEN</code>), until you delete them or disconnect.</li>
-<li><strong>Sign-in service:</strong> to finish a TikTok sign-in, the app sends TikTok's one-time sign-in code (and later the renewal token) through our sign-in service, which adds the app's credentials and passes TikTok's answer back to your computer. The service keeps no copy of codes or tokens and does not see your videos.</li>
+<li><strong>On your computer:</strong> TikTok and YouTube sign-in tokens and a list of what was already posted (with the platform's post ids), in the app's <code>data</code> folder, and your Instagram access token in the <code>.env</code> file (<code>IG_ACCESS_TOKEN</code>). Disconnect removes the sign-in token; the list of what was already posted stays, so nothing is sent twice, until you delete the <code>data</code> folder.</li>
+<li><strong>Sign-in service:</strong> to finish a TikTok sign-in, the app sends TikTok's one-time sign-in code (and later the renewal token, and the access token when you click Disconnect so TikTok can remove the app's access) through our sign-in service, which adds the app's credentials and passes TikTok's answer back to your computer. The service keeps no copy of codes or tokens and does not see your videos.</li>
 <li><strong>Videos and texts</strong> go directly from your computer to TikTok and YouTube when you post. For Instagram, see the temporary link described above.</li>
 <li><strong>Contact and Pro early access:</strong> if you write to us, we keep your message and e-mail only to answer you and manage your plan. Ask us to delete them at any time.</li>
 </ul>
